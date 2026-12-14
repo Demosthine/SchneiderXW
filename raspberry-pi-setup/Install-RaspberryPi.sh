@@ -38,7 +38,6 @@ CUPS_INSTALLER="$SCRIPT_DIR/Remove-Cups.sh"
 TAILSCALE_INSTALLER="$SCRIPT_DIR/Install-Tailscale.sh"
 DOCKER_INSTALLER="$SCRIPT_DIR/Install-Docker.sh"
 HA_INSTALLER="$SCRIPT_DIR/Install-HomeAssistant.sh"
-DASHBOARD_INSTALLER="$SCRIPT_DIR/Install-HADashboardResources.sh"
 SCHNEIDER_INSTALLER="$SCRIPT_DIR/Configure-SchneiderXW.sh"
 
 [[ -t 0 ]] || die "The component-selection menu requires an interactive terminal."
@@ -90,7 +89,6 @@ fi
 REQUIRED_SCRIPTS=()
 if ((INSTALL_TAILSCALE)); then REQUIRED_SCRIPTS+=("$TAILSCALE_INSTALLER"); fi
 if ((INSTALL_HOME_ASSISTANT)); then REQUIRED_SCRIPTS+=("$DOCKER_INSTALLER" "$HA_INSTALLER"); fi
-if ((INSTALL_DASHBOARD)); then REQUIRED_SCRIPTS+=("$DASHBOARD_INSTALLER"); fi
 if ((INSTALL_SCHNEIDER)); then REQUIRED_SCRIPTS+=("$SCHNEIDER_INSTALLER"); fi
 if ((INSTALL_CUPS)); then REQUIRED_SCRIPTS+=("$CUPS_INSTALLER"); fi
 for required_script in "${REQUIRED_SCRIPTS[@]}"; do
@@ -184,7 +182,7 @@ done
 ((ready)) || die "Home Assistant did not respond at $HA_URL. Inspect: cd \"$HA_DIR\" && docker compose logs --tail=100 homeassistant"
 printf '\nHome Assistant is available at: %s\n' "$HA_URL"
 if [[ -t 0 ]]; then
-    read -r -p "Complete Home Assistant onboarding in your browser, then press Enter to continue with Samba: " _
+    read -r -p "Complete Home Assistant onboarding in your browser, then press Enter to continue with the selected components: " _
 else
     die "Non-interactive run cannot pause for onboarding. Complete onboarding at $HA_URL, then rerun the master installer."
 fi
