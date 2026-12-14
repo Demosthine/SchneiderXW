@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 #
-# Master Raspberry Pi setup sequence:
-# 1. Remove CUPS (with confirmation).
-# 2. Configure Tailscale (hidden one-time key prompt only when needed).
-# 3. Install Docker.
-# 4. Install Home Assistant and pause for first-run onboarding.
-# 5. Configure Samba.
-# 6. Pre-load dashboard resources and register them in configuration.yaml.
-# 7. Configure SchneiderXW YAML folders and wait for configuration-file downloads.
+# Master Raspberry Pi setup with selectable components.
+# Tailscale and CUPS removal are independent optional components.
+# Home Assistant automatically includes Docker; Samba, dashboard resources,
+# and SchneiderXW configuration automatically include Home Assistant.
 #
 set -Eeuo pipefail
 
