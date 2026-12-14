@@ -195,6 +195,9 @@ fi
 if ((INSTALL_SAMBA)); then
 # Samba is independent of Home Assistant. Create the shared directory if it does not exist.
 log "Installing Samba and configuring the private share."
+LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+[[ -n "$LAN_IP" ]] || LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[[ -n "$LAN_IP" ]] || die "Could not determine the Raspberry Pi LAN IPv4 address."
 log "Installing prerequisites for Samba and GitHub repository pulls."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y git curl python3 samba samba-common-bin acl
