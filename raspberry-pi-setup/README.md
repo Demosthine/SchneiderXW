@@ -17,34 +17,31 @@ Bash setup and maintenance scripts for Raspberry Pi OS. Scripts display output i
 
 ## Master installation
 
-On the Raspberry Pi, clone the authorized repository and run:
+On a fresh Raspberry Pi, clone the authorized repository and run:
 
 ```bash
 git clone https://github.com/Demosthine/SchneiderXW.git
 cd SchneiderXW/raspberry-pi-setup
 bash -n Install-RaspberryPi.sh
-bash -n Remove-Cups.sh
-bash -n Install-Tailscale.sh
-bash -n Install-Docker.sh
-bash -n Install-HomeAssistant.sh
-bash -n PlotlyGraphCard.sh
-bash -n Install-PlotlyGraphCard.sh
-bash -n Install-HADashboardResources.sh
-bash -n Configure-SchneiderXW.sh
 sudo bash ./Install-RaspberryPi.sh
 ```
 
-The master installer follows this sequence:
+The master installer presents a component-selection menu. Enter one or more numbers separated by commas; pressing Enter accepts the default full installation (all components except CUPS removal).
 
-1. **Remove CUPS:** asks for explicit interactive confirmation before uninstalling printing services and printer-driver packages. A non-interactive run skips this step.
-2. **Install Tailscale:** runs `Install-Tailscale.sh`. If the Pi is already authenticated, it configures the subnet route without requesting a key. Otherwise, it prompts for a one-time authentication key with terminal input hidden.
-3. **Install Docker:** runs `Install-Docker.sh` to install and enable Docker Engine, containerd, and Compose.
-4. **Install Home Assistant and onboard:** runs `Install-HomeAssistant.sh`, waits for Home Assistant to respond, and pauses so you can complete first-run onboarding in a browser.
-5. **Install Samba:** creates the private authenticated `HomeAssistant` share. On first setup it prompts for a Samba password; an existing Samba account/password is preserved.
-6. **Pre-load resources:** clones and stages the seven other dashboard-card repositories and downloads every JavaScript asset from Plotly Graph Card release `v4.0.2`. It validates the Plotly relative imports, backs up replaced files, installs the resources under `~/homeassistant/config/www/`, and registers them in `configuration.yaml`.
-7. **Configure SchneiderXW:** creates the six YAML folders, migrates existing inline or single-file configuration for the corresponding Home Assistant domains, sets Recorder retention/commit settings, and waits while you download the SchneiderXW YAML files into their matching folders. It allows any of the folders to remain empty, since file usage varies by installation, and validates the Home Assistant configuration before the final restart.
+| Menu | Component | Dependency / behavior |
+|---|---|---|
+| 1 | Tailscale | Independent. Configures the Pi as an IPv4 /24 subnet router. |
+| 2 | Home Assistant | Automatically installs Docker Engine, containerd, and Compose first; pauses for first-run onboarding. |
+| 3 | Samba | Creates the private authenticated `HomeAssistant` share. Automatically selects Home Assistant and Docker. |
+| 4 | Dashboard resources | Installs the eight dashboard resources and registers them in `configuration.yaml`. Automatically selects Home Assistant and Docker. |
+| 5 | SchneiderXW configuration | Creates and migrates the SchneiderXW YAML folders, sets Recorder options, and waits for configuration-file placement. Automatically selects Home Assistant and Docker. |
+| 6 | Remove CUPS | Optional and destructive to printing functionality. A second confirmation is required. Not selected by default. |
 
-The installer does not silently switch an existing Lovelace storage configuration to YAML mode. Configuration-template downloads remain deferred. No unrelated repository files are changed and no automatic reboot is performed.
+Selections 3, 4, and 5 automatically include Home Assistant; Home Assistant automatically includes Docker. Tailscale can be installed by itself. You can therefore enter, for example, `1` for Tailscale only, `2,3` for Home Assistant plus Samba, or `1,2,3,4,5` for the full setup without CUPS removal.
+
+The installer runs selected components in dependency order: CUPS removal (if selected), Tailscale, Docker, Home Assistant and onboarding, Samba, dashboard resources, and SchneiderXW configuration. Unselected components are skipped. It validates the Raspberry Pi OS / Debian release and architecture, writes logs under `/var/log`, and does not automatically reboot the Pi.
+
+Configuration-template downloads remain deferred. The installer does not silently switch an existing Lovelace storage configuration to YAML mode. An existing root-level YAML Lovelace section must use `resource_mode: yaml` and satisfy the dashboard resource checks before the dashboard resources are installed.
 
 ### SchneiderXW Home Assistant configuration
 
@@ -179,7 +176,7 @@ sudo bash ./Install-Docker.sh
 sudo bash ./Install-HomeAssistant.sh
 ```
 
-The master installer handles Samba and resource preloading after the Home Assistant onboarding pause.
+The master installer offers Samba and dashboard resource preloading as selectable components after the Home Assistant onboarding pause.
 
 ### Standalone dashboard resource installation
 
