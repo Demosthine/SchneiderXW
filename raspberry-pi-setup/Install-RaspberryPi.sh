@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Master Raspberry Pi setup with selectable components.
-# Tailscale and CUPS removal are independent optional components.
-# Home Assistant automatically includes Docker; Samba, dashboard resources,
-# and SchneiderXW configuration automatically include Home Assistant.
+# Master Raspberry Pi setup with independently selectable components.
+# Only required dependencies are added automatically: Home Assistant requires
+# Docker; dashboard resources and SchneiderXW configuration require Home Assistant.
+# Tailscale, Docker, Samba, and CUPS removal are independent.
 #
 set -Eeuo pipefail
 
@@ -40,16 +40,18 @@ SCHNEIDER_INSTALLER="$SCRIPT_DIR/Configure-SchneiderXW.sh"
 
 printf '\nRaspberry Pi component selection\n'
 printf '  1) Tailscale (independent)\n'
-printf '  2) Home Assistant (automatically includes Docker)\n'
-printf '  3) Samba share (requires Home Assistant)\n'
-printf '  4) Dashboard resources (requires Home Assistant)\n'
-printf '  5) SchneiderXW configuration (requires Home Assistant)\n'
-printf '  6) Remove CUPS / printing services (optional, destructive)\n'
+printf '  2) Docker (independent; also required by Home Assistant)\n'
+printf '  3) Home Assistant (automatically includes Docker)\n'
+printf '  4) Samba share (independent)\n'
+printf '  5) Dashboard resources (requires Home Assistant and Docker)\n'
+printf '  6) SchneiderXW configuration (requires Home Assistant and Docker)\n'
+printf '  7) Remove CUPS / printing services (independent; optional, destructive)\n'
 printf '\nEnter one or more numbers separated by commas.\n'
-read -r -p "Components [1,2,3,4,5]: " COMPONENT_SELECTION
-COMPONENT_SELECTION="${COMPONENT_SELECTION:-1,2,3,4,5}"
+read -r -p "Components [1,2,3,4,5,6]: " COMPONENT_SELECTION
+COMPONENT_SELECTION="${COMPONENT_SELECTION:-1,2,3,4,5,6}"
 
 INSTALL_TAILSCALE=0
+INSTALL_DOCKER=0
 INSTALL_HOME_ASSISTANT=0
 INSTALL_SAMBA=0
 INSTALL_DASHBOARD=0
@@ -61,19 +63,22 @@ for component in "${SELECTED_COMPONENTS[@]}"; do
     component="${component//[[:space:]]/}"
     case "$component" in
         1) INSTALL_TAILSCALE=1 ;;
-        2) INSTALL_HOME_ASSISTANT=1 ;;
-        3) INSTALL_SAMBA=1 ;;
-        4) INSTALL_DASHBOARD=1 ;;
-        5) INSTALL_SCHNEIDER=1 ;;
-        6) INSTALL_CUPS=1 ;;
-        *) die "Invalid component selection: '$component'. Enter numbers 1 through 6 separated by commas." ;;
+        2) INSTALL_DOCKER=1 ;;
+        3) INSTALL_HOME_ASSISTANT=1 ;;
+        4) INSTALL_SAMBA=1 ;;
+        5) INSTALL_DASHBOARD=1 ;;
+        6) INSTALL_SCHNEIDER=1 ;;
+        7) INSTALL_CUPS=1 ;;
+        *) die "Invalid component selection: '$component'. Enter numbers 1 through 7 separated by commas." ;;
     esac
 done
 
-# These components operate on the Home Assistant configuration tree.
-# Selecting any of them automatically selects Home Assistant and its Docker dependency.
-if ((INSTALL_SAMBA || INSTALL_DASHBOARD || INSTALL_SCHNEIDER)); then
+# Only true dependencies are added automatically.
+if ((INSTALL_DASHBOARD || INSTALL_SCHNEIDER)); then
     INSTALL_HOME_ASSISTANT=1
+fi
+if ((INSTALL_HOME_ASSISTANT)); then
+    INSTALL_DOCKER=1
 fi
 
 if ((INSTALL_CUPS)); then
@@ -84,14 +89,15 @@ fi
 
 REQUIRED_SCRIPTS=()
 if ((INSTALL_TAILSCALE)); then REQUIRED_SCRIPTS+=("$TAILSCALE_INSTALLER"); fi
-if ((INSTALL_HOME_ASSISTANT)); then REQUIRED_SCRIPTS+=("$DOCKER_INSTALLER" "$HA_INSTALLER"); fi
+if ((INSTALL_DOCKER)); then REQUIRED_SCRIPTS+=("$DOCKER_INSTALLER"); fi
+if ((INSTALL_HOME_ASSISTANT)); then REQUIRED_SCRIPTS+=("$HA_INSTALLER"); fi
 if ((INSTALL_SCHNEIDER)); then REQUIRED_SCRIPTS+=("$SCHNEIDER_INSTALLER"); fi
 if ((INSTALL_CUPS)); then REQUIRED_SCRIPTS+=("$CUPS_INSTALLER"); fi
 for required_script in "${REQUIRED_SCRIPTS[@]}"; do
     [[ -f "$required_script" ]] || die "Required companion script is missing: $required_script"
 done
 
-log "Selected components: Tailscale=$INSTALL_TAILSCALE, Home Assistant=$INSTALL_HOME_ASSISTANT, Samba=$INSTALL_SAMBA, Dashboard=$INSTALL_DASHBOARD, SchneiderXW=$INSTALL_SCHNEIDER, CUPS removal=$INSTALL_CUPS."
+log "Selected components: Tailscale=$INSTALL_TAILSCALE, Docker=$INSTALL_DOCKER, Home Assistant=$INSTALL_HOME_ASSISTANT, Samba=$INSTALL_SAMBA, Dashboard=$INSTALL_DASHBOARD, SchneiderXW=$INSTALL_SCHNEIDER, CUPS removal=$INSTALL_CUPS."
 
 . /etc/os-release
 case "${ID:-}" in raspbian|debian) ;; *) die "Expected Raspberry Pi OS or Debian; detected ID=${ID:-unknown}.";; esac
@@ -122,12 +128,13 @@ SUDO_USER="$TARGET_USER" bash "$TAILSCALE_INSTALLER"
 fi
 
 ready=0
-if ((INSTALL_HOME_ASSISTANT)); then
-# Step 3: Install Docker.
-log "Installing Docker (required by Home Assistant)."
-SUDO_USER="$TARGET_USER" bash "$DOCKER_INSTALLER"
+if ((INSTALL_DOCKER)); then
+    log "Installing Docker."
+    SUDO_USER="$TARGET_USER" bash "$DOCKER_INSTALLER"
+fi
 
-# Step 4: Install Home Assistant and pause for first-run onboarding.
+if ((INSTALL_HOME_ASSISTANT)); then
+# Install Home Assistant and pause for first-run onboarding.
 log "Installing Home Assistant."
 SUDO_USER="$TARGET_USER" bash "$HA_INSTALLER"
 [[ -d "$CONFIG_DIR" && -f "$COMPOSE_FILE" ]] || die "Home Assistant configuration directory or Compose file is missing after installation."
@@ -186,7 +193,7 @@ fi
 fi
 
 if ((INSTALL_SAMBA)); then
-# Step 5: Install Samba.
+# Samba is independent of Home Assistant. Create the shared directory if it does not exist.
 log "Installing Samba and configuring the private share."
 log "Installing prerequisites for Samba and GitHub repository pulls."
 apt-get update
@@ -211,13 +218,16 @@ else
     log "Samba account already exists for $TARGET_USER; keeping its existing password."
 fi
 
-# Grant the intended account access using POSIX ACLs; do not use chmod 777.
+# The HomeAssistant share can be provisioned before Home Assistant itself.
+install -d -o "$TARGET_USER" -g "$TARGET_GROUP" -m 0770 "$HA_DIR"
 setfacl -m "u:$TARGET_USER:rwx" "$HA_DIR"
 setfacl -d -m "u:$TARGET_USER:rwx" "$HA_DIR"
-setfacl -R -m "u:$TARGET_USER:rwX" "$CONFIG_DIR"
-while IFS= read -r -d '' directory; do
-    setfacl -d -m "u:$TARGET_USER:rwx" "$directory"
-done < <(find "$CONFIG_DIR" -type d -print0)
+if [[ -d "$CONFIG_DIR" ]]; then
+    setfacl -R -m "u:$TARGET_USER:rwX" "$CONFIG_DIR"
+    while IFS= read -r -d '' directory; do
+        setfacl -d -m "u:$TARGET_USER:rwx" "$directory"
+    done < <(find "$CONFIG_DIR" -type d -print0)
+fi
 
 SMB_CONF="/etc/samba/smb.conf"
 [[ -f "$SMB_CONF" ]] || die "$SMB_CONF was not found."
@@ -412,6 +422,9 @@ fi
 printf '\n============================================================\n'
 printf 'RASPBERRY PI SETUP FINISHED\n'
 printf '============================================================\n'
+if ((INSTALL_DOCKER)); then
+    printf 'Docker: installed/configured.\n'
+fi
 if ((INSTALL_HOME_ASSISTANT)); then
     printf 'Home Assistant: %s\n' "$HA_URL"
     printf 'Home Assistant files: %s\n' "$HA_DIR"
