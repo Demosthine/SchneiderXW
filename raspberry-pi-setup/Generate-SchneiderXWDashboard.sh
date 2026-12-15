@@ -117,12 +117,12 @@ for item in sensor_defs:
 
 required = {
     "battery_voltage": 0x009C,
-    "load_power": 0x007A,
-    "load_frequency": 0x007E,
-    "grid_power": 0x006E,
-    "grid_frequency": 0x0072,
-    "generator_power": 0x0074,
-    "generator_frequency": 0x0078,
+    "load_power": 0x005E,
+    "load_frequency": 0x006A,
+    "grid_power": 0x0054,
+    "grid_frequency": 0x004E,
+    "generator_power": 0x005C,
+    "generator_frequency": 0x015E,
     "pv_power": 0x0090,
     "grid_input": 0x0052,
     "grid_output": 0x0058,
