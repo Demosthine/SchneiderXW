@@ -41,7 +41,24 @@ docker compose config --services | grep -Fxq homeassistant || die "Compose servi
 docker compose ps --status running --services | grep -Fxq homeassistant || die "Home Assistant is not running."
 
 OVERWRITE_DASHBOARD=0
-if grep -Eq '^[[:space:]]{4}schneiderxw-overview:[[:space:]]*(#.*)?docker compose exec -T homeassistant python - <<'PY'
+if grep -Eq '^[[:space:]]{4}schneiderxw-overview:[[:space:]]*(#.*)?$' "$CONFIG_YAML"; then
+    printf '\nDashboard registration "schneiderxw-overview" already exists.\n'
+    read -r -p "Overwrite the existing dashboard registration and Dashboards/SchneiderXW-Overview.yaml? [y/N]: " answer
+    case "$answer" in
+        [Yy]|[Yy][Ee][Ss])
+            OVERWRITE_DASHBOARD=1
+            log "User selected overwrite of the existing dashboard."
+            ;;
+        *)
+            log "User declined overwrite. No dashboard or configuration files were changed."
+            exit 0
+            ;;
+    esac
+fi
+export OVERWRITE_DASHBOARD
+
+log "Reading ModBus503 definitions and Home Assistant entity registry."
+docker compose exec -T homeassistant python - <<'PY'
 import json
 import re
 from pathlib import Path
