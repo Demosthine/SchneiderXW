@@ -63,17 +63,38 @@ def walk(value):
 
 sensor_defs = []
 switch_defs = []
+system_name_prefixes = set()
 for path in sorted(list(modbus_dir.glob("*.yaml")) + list(modbus_dir.glob("*.yml"))):
     try:
         docs = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
     except Exception as exc:
         raise SystemExit(f"ERROR: Could not parse {path.name}: {exc}")
     for doc in docs:
+        # The first named item in a ModBus503 document identifies the system.
+        # Its name is a prefix on the device sensor/switch names, not part of
+        # the individual control or sensor label.
+        if isinstance(doc, list) and doc and isinstance(doc[0], dict):
+            prefix = doc[0].get("name")
+            if isinstance(prefix, str) and prefix.strip():
+                system_name_prefixes.add(prefix.strip())
         for item in walk(doc):
             if isinstance(item.get("sensors"), list):
                 sensor_defs.extend(x for x in item["sensors"] if isinstance(x, dict) and x.get("name"))
             if isinstance(item.get("switches"), list):
                 switch_defs.extend(x for x in item["switches"] if isinstance(x, dict) and x.get("name"))
+
+if len(system_name_prefixes) > 1:
+    raise SystemExit(
+        "ERROR: Multiple system-name prefixes were found in ModBus503: "
+        + ", ".join(sorted(system_name_prefixes))
+    )
+system_name_prefix = next(iter(system_name_prefixes), "")
+
+def display_name(name):
+    name = str(name).strip()
+    if system_name_prefix and name.startswith(system_name_prefix):
+        name = name[len(system_name_prefix):].strip()
+    return name
 
 if not sensor_defs:
     raise SystemExit("ERROR: No Modbus sensor definitions were found in /config/ModBus503.")
@@ -221,9 +242,18 @@ power_cards = {
 power_flow_card = {
     "type": "custom:power-flow-card-plus",
     "entities": {
-        "grid": {"entity": resolved["grid_power"]},
-        "solar": {"entity": resolved["pv_power"]},
-        "home": {"entity": resolved["load_power"]},
+        "grid": {
+            "entity": resolved["grid_power"],
+            "name": display_name(next(item["name"] for item in sensor_defs if number(item.get("slave")) == 1 and number(item.get("address")) == required["grid_power"])),
+        },
+        "solar": {
+            "entity": resolved["pv_power"],
+            "name": display_name(next(item["name"] for item in sensor_defs if number(item.get("slave")) == 1 and number(item.get("address")) == required["pv_power"])),
+        },
+        "home": {
+            "entity": resolved["load_power"],
+            "name": display_name(next(item["name"] for item in sensor_defs if number(item.get("slave")) == 1 and number(item.get("address")) == required["load_power"])),
+        },
         "fossil_fuel_percentage": {
             "entity": resolved["generator_power"],
             "display_zero": True,
@@ -286,7 +316,7 @@ for item in system_switches:
     control_cards.append({
         "type": "custom:bubble-card",
         "card_type": "separator",
-        "name": item["name"],
+        "name": display_name(item["name"]),
         "icon": control_icon(definition, "mdi:toggle-switch"),
         "sub_button": {
             "main": [{
@@ -309,12 +339,12 @@ for item in system_selects:
     control_cards.append({
         "type": "custom:bubble-card",
         "card_type": "separator",
-        "name": item["name"],
+        "name": display_name(item["name"]),
         "icon": control_icon(definition, "mdi:form-dropdown"),
         "sub_button": {
             "main": [{
                 "entity": item["entity"],
-                "name": item["name"],
+                "name": display_name(item["name"]),
                 "icon": control_icon(definition, "mdi:form-dropdown"),
                 "sub_button_type": "select",
                 "show_state": True,
