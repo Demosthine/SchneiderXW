@@ -58,7 +58,7 @@ fi
 export OVERWRITE_DASHBOARD
 
 log "Reading ModBus503 definitions and Home Assistant entity registry."
-docker compose exec -T homeassistant python - <<'PY'
+docker compose exec -T -e OVERWRITE_DASHBOARD="$OVERWRITE_DASHBOARD" homeassistant python - <<'PY'
 import json
 import re
 from pathlib import Path
