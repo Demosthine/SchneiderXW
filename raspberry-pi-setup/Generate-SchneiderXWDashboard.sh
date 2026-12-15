@@ -124,12 +124,6 @@ required = {
     "generator_power": 0x005C,
     "generator_frequency": 0x015E,
     "pv_power": 0x0090,
-    "grid_input": 0x0052,
-    "grid_output": 0x0058,
-    "generator_flow": 0x005C,
-    "load_in_out": 0x005E,
-    "dc_charging": 0x0046,
-    "dc_inverting": 0x004A,
     "today_consumption": 0x0104,
     "today_grid": 0x00D4,
     "today_generator": 0x011C,
@@ -388,7 +382,8 @@ print(f"Discovered inverters: {number_of_inverters} (slaves {sorted(inverter_sla
 print(f"Discovered charge controllers: {number_of_charge_controllers} (slaves {sorted(controller_slaves)})")
 print(f"Load Power maximum: {power_max} W; PV maximum: {pv_max} W")
 print(f"Daily gauge maxima: {daily_power_max} W and {daily_pv_max} W")
-print(f"Discovered {len(switch_cards)} system switches.")
+print(f"Discovered {len(system_switches)} system-wide template switches.")
+print(f"Discovered {len(system_selects)} system-wide template selects.")
 PY
 
 log "Validating Home Assistant configuration."
