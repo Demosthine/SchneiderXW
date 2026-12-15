@@ -267,7 +267,7 @@ if system_switches:
 else:
     control_cards.append({
         "type": "markdown",
-        "content": "**System-Wide Switches**\\n\\nNo template switches were found in /config/Templates.",
+        "content": "**System-Wide Switches**\n\nNo template switches were found in /config/Templates.",
     })
 
 if system_selects:
@@ -279,7 +279,7 @@ if system_selects:
 else:
     control_cards.append({
         "type": "markdown",
-        "content": "**System-Wide Selects**\\n\\nNo template selects were found in /config/Templates.",
+        "content": "**System-Wide Selects**\n\nNo template selects were found in /config/Templates.",
     })
 
 footer = [
@@ -372,7 +372,7 @@ else:
     )
     text = text[:end] + addition + text[end:]
 
-config_backup = config_file.with_name("configuration.yaml.backup.schneiderxw-dashboard." + __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S"))
+config_backup = config_file.with_name("configuration.yaml.backup.schneiderxw-dashboard")
 config_backup.write_bytes(config_file.read_bytes())
 config_file.write_text(text, encoding="utf-8")
 
