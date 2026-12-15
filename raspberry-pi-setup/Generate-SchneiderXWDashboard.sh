@@ -203,65 +203,90 @@ def gauge(title, entity, maximum, segment_list, entity2=None, minimum=0):
         card["entity2"] = entity2
     return card
 
-cards = [
-    gauge("Battery Voltage", resolved["battery_voltage"], 58,
-          [{"from": 0, "color": "red"}, {"from": 48, "color": "orange"},
-           {"from": 49, "color": "yellow"}, {"from": 53, "color": "green"}], minimum=45),
-    gauge("Load Power", resolved["load_power"], power_max, segments(power_max), resolved["load_frequency"]),
-    gauge("Grid Power", resolved["grid_power"], power_max, segments(power_max), resolved["grid_frequency"]),
-    gauge("Generator Power", resolved["generator_power"], power_max, segments(power_max), resolved["generator_frequency"]),
-    gauge("MPPT PV Power", resolved["pv_power"], pv_max, segments(pv_max)),
-    {
-        "type": "custom:power-flow-card-plus",
-        "title": "Power Flow",
-        "max_expected_power": power_max,
-        "entities": {
-            "grid": {"entity": {"consumption": resolved["grid_input"], "production": resolved["grid_output"]}},
-            "solar": {"entity": resolved["pv_power"], "name": "Solar"},
-            "battery": {"entity": {"consumption": resolved["dc_inverting"], "production": resolved["dc_charging"]}},
-            "fossil_fuel_percentage": {
-                "entity": resolved["generator_flow"], "name": "Generator",
-                "icon": "mdi:engine", "state_type": "power", "display_zero": True
-            },
-            "home": {"entity": resolved["load_in_out"], "name": "Home", "override_state": True},
-        },
-    },
-]
+battery_card = gauge(
+    "Battery Voltage", resolved["battery_voltage"], 58,
+    [{"from": 0, "color": "red"}, {"from": 48, "color": "orange"},
+     {"from": 49, "color": "yellow"}, {"from": 53, "color": "green"}],
+    minimum=45
+)
+power_cards = {
+    "type": "grid",
+    "columns": 2,
+    "square": False,
+    "cards": [
+        gauge("Load Power", resolved["load_power"], power_max, segments(power_max), resolved["load_frequency"]),
+        gauge("MPPT Power", resolved["pv_power"], pv_max, segments(pv_max)),
+        gauge("Grid Power", resolved["grid_power"], power_max, segments(power_max), resolved["grid_frequency"]),
+        gauge("Generator Power", resolved["generator_power"], power_max, segments(power_max), resolved["generator_frequency"]),
+    ],
+}
 
-switch_cards = []
-hub_prefix = ""
-for item in sensor_defs:
-    name = str(item.get("name", ""))
-    if " Gateway " in name:
-        hub_prefix = name.split(" Gateway ", 1)[0]
-        break
-for item in switch_defs:
-    name = str(item["name"])
-    display_name = name
-    if hub_prefix and display_name.startswith(hub_prefix + " "):
-        display_name = display_name[len(hub_prefix) + 1:]
-    display_name = re.sub(r"\s+", " ", display_name).strip()
-    low = display_name.lower()
-    if any(word in low for word in ("grid", "generator", "ac", "charger")):
-        icon = "mdi:transmission-tower"
-    elif any(word in low for word in ("inverter", "operating", "identify")):
-        icon = "mdi:solar-power"
-    else:
-        icon = "mdi:toggle-switch"
-    entity = entity_id("switch", item)
-    style = "$" + "{subButtonIcon[0].setAttribute('icon', hass.states['" + entity + "']?.state === 'off' ? 'mdi:toggle-switch-off-outline' : 'mdi:toggle-switch-outline')}"
-    switch_cards.append({
-        "type": "custom:bubble-card",
-        "card_type": "separator",
-        "name": display_name,
-        "icon": icon,
-        "sub_button": [{"entity": entity, "show_name": False, "show_state": False, "show_icon": True,
-                        "tap_action": {"action": "toggle"}}],
-        "styles": style,
+templates_dir = config / "Templates"
+if not templates_dir.is_dir():
+    raise SystemExit("ERROR: /config/Templates does not exist; system-wide template controls cannot be discovered.")
+
+template_entities = {"switch": {}, "select": {}}
+
+def collect_template_definitions(value, domain):
+    if isinstance(value, dict):
+        name = value.get("name")
+        if isinstance(name, str) and name.strip():
+            template_entities[domain][name.strip()] = value
+        for child in value.values():
+            collect_template_definitions(child, domain)
+    elif isinstance(value, list):
+        for child in value:
+            collect_template_definitions(child, domain)
+
+for path in sorted(list(templates_dir.rglob("*.yaml")) + list(templates_dir.rglob("*.yml"))):
+    try:
+        docs = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+    except Exception as exc:
+        raise SystemExit(f"ERROR: Could not parse template file {path.relative_to(templates_dir)}: {exc}")
+    for doc in docs:
+        for node in walk(doc):
+            for domain in ("switch", "select"):
+                if isinstance(node, dict) and domain in node:
+                    collect_template_definitions(node[domain], domain)
+
+def resolve_template_entities(domain):
+    entities = []
+    for name in sorted(template_entities[domain], key=str.casefold):
+        entity = registry_by_name.get((domain, name))
+        if not entity:
+            candidate = f"{domain}.{slug(name)}"
+            entity = candidate
+        entities.append({"entity": entity, "name": name})
+    return entities
+
+system_switches = resolve_template_entities("switch")
+system_selects = resolve_template_entities("select")
+
+control_cards = []
+if system_switches:
+    control_cards.append({
+        "type": "entities",
+        "title": "System-Wide Switches",
+        "show_header_toggle": False,
+        "entities": system_switches,
+    })
+else:
+    control_cards.append({
+        "type": "markdown",
+        "content": "**System-Wide Switches**\\n\\nNo template switches were found in /config/Templates.",
     })
 
-if not switch_cards:
-    raise SystemExit("ERROR: No system switches were found in ModBus503.")
+if system_selects:
+    control_cards.append({
+        "type": "entities",
+        "title": "System-Wide Selects",
+        "entities": system_selects,
+    })
+else:
+    control_cards.append({
+        "type": "markdown",
+        "content": "**System-Wide Selects**\\n\\nNo template selects were found in /config/Templates.",
+    })
 
 footer = [
     gauge("Today's Consumption", resolved["today_consumption"], daily_power_max, segments(daily_power_max)),
@@ -278,11 +303,32 @@ dashboard = {
         "icon": "mdi:solar-power-variant",
         "type": "sections",
         "max_columns": 3,
+        "dense_section_placement": False,
         "sections": [
-            {"title": "Live System", "type": "grid", "cards": cards},
-            {"title": "System Controls", "type": "grid", "cards": switch_cards},
-            {"title": "Today's Energy", "type": "grid", "cards": footer},
+            {
+                "title": "Live Power",
+                "type": "grid",
+                "cards": [battery_card, power_cards],
+            },
+            {
+                "type": "grid",
+                "cards": [],
+            },
+            {
+                "title": "System Controls",
+                "type": "grid",
+                "cards": control_cards,
+            },
         ],
+        "footer": {
+            "max_width": 1600,
+            "card": {
+                "type": "grid",
+                "columns": 4,
+                "square": False,
+                "cards": footer,
+            },
+        },
     }],
 }
 
@@ -290,9 +336,7 @@ dash_dir = config / "dashboards"
 dash_dir.mkdir(parents=True, exist_ok=True)
 dashboard_file = dash_dir / "schneiderxw-overview.yaml"
 if dashboard_file.exists():
-    backup = dashboard_file.with_name(dashboard_file.name + ".backup")
-    if backup.exists():
-        raise SystemExit(f"ERROR: Backup already exists: {backup}; refusing to overwrite.")
+    backup = dashboard_file.with_name(dashboard_file.name + ".backup." + __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S"))
     backup.write_bytes(dashboard_file.read_bytes())
 dashboard_file.write_text(yaml.safe_dump(dashboard, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
@@ -334,9 +378,7 @@ else:
     )
     text = text[:end] + addition + text[end:]
 
-config_backup = config_file.with_name("configuration.yaml.backup.schneiderxw-dashboard")
-if config_backup.exists():
-    raise SystemExit(f"ERROR: Configuration backup already exists: {config_backup}; refusing to overwrite.")
+config_backup = config_file.with_name("configuration.yaml.backup.schneiderxw-dashboard." + __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S"))
 config_backup.write_bytes(config_file.read_bytes())
 config_file.write_text(text, encoding="utf-8")
 
