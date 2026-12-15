@@ -215,6 +215,23 @@ power_cards = {
     ],
 }
 
+# Power Flow Card Plus uses the existing Gateway sensors. The generator is
+# intentionally assigned to fossil_fuel_percentage (in power units), not
+# auxiliary. No battery-power sensor is inferred from battery voltage.
+power_flow_card = {
+    "type": "custom:power-flow-card-plus",
+    "entities": {
+        "grid": {"entity": resolved["grid_power"]},
+        "solar": {"entity": resolved["pv_power"]},
+        "home": {"entity": resolved["load_power"]},
+        "fossil_fuel_percentage": {
+            "entity": resolved["generator_power"],
+            "display_zero": True,
+            "state_type": "power",
+        },
+    },
+}
+
 templates_dir = config / "Templates"
 if not templates_dir.is_dir():
     raise SystemExit("ERROR: /config/Templates does not exist; system-wide template controls cannot be discovered.")
@@ -264,16 +281,26 @@ def control_icon(definition, default_icon):
 
 for item in system_switches:
     definition = template_entities["switch"][item["name"]]
+    entity = item["entity"]
     control_cards.append({
         "type": "custom:bubble-card",
         "card_type": "separator",
         "name": item["name"],
         "icon": control_icon(definition, "mdi:toggle-switch"),
-    })
-    control_cards.append({
-        "type": "entities",
-        "show_header_toggle": False,
-        "entities": [{"entity": item["entity"], "name": item["name"]}],
+        "sub_button": {
+            "main": [{
+                "entity": entity,
+                "scrolling_effect": False,
+                "icon": "mdi:toggle-switch-off-outline",
+                "tap_action": {"action": "toggle"},
+            }],
+            "bottom": [],
+        },
+        "styles": (
+            "${ subButtonIcon[0].setAttribute(\"icon\", "
+            "hass.states['" + entity + "'].state === 'off' "
+            "? 'mdi:toggle-switch-off-outline' : 'mdi:toggle-switch-outline') }"
+        ),
     })
 
 for item in system_selects:
@@ -283,10 +310,17 @@ for item in system_selects:
         "card_type": "separator",
         "name": item["name"],
         "icon": control_icon(definition, "mdi:form-dropdown"),
-    })
-    control_cards.append({
-        "type": "entities",
-        "entities": [{"entity": item["entity"], "name": item["name"]}],
+        "sub_button": {
+            "main": [{
+                "entity": item["entity"],
+                "name": item["name"],
+                "icon": control_icon(definition, "mdi:form-dropdown"),
+                "sub_button_type": "select",
+                "show_state": True,
+                "scrolling_effect": False,
+            }],
+            "bottom": [],
+        },
     })
 
 if not system_switches:
@@ -319,7 +353,7 @@ dashboard = {
         "sections": [
             {
                 "type": "grid",
-                "cards": [battery_card, power_cards],
+                "cards": [battery_card, power_cards, power_flow_card],
             },
             {
                 "type": "grid",
