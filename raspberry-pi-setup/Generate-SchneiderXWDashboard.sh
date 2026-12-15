@@ -506,20 +506,3 @@ log "Home Assistant configuration validation succeeded."
 log "Dashboard generated at $DASHBOARD_FILE."
 log "Home Assistant was not restarted."
 log "After restarting Home Assistant, open Settings > Dashboards and set 'Overview' as the default dashboard. Personal dashboard preferences can override the system default."
- "$CONFIG_YAML"; then
-    printf '\nDashboard registration "schneiderxw-overview" already exists.\n'
-    read -r -p "Overwrite the existing dashboard registration and Dashboards/SchneiderXW-Overview.yaml? [y/N]: " answer
-    case "$answer" in
-        [Yy]|[Yy][Ee][Ss])
-            OVERWRITE_DASHBOARD=1
-            log "User selected overwrite of the existing dashboard."
-            ;;
-        *)
-            log "User declined overwrite. No dashboard or configuration files were changed."
-            exit 0
-            ;;
-    esac
-fi
-export OVERWRITE_DASHBOARD
-
-log "Reading ModBus503 definitions and Home Assistant entity registry."
