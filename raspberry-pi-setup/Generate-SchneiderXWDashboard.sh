@@ -185,8 +185,8 @@ def segments(maximum):
 def gauge(title, entity, maximum, segment_list, entity2=None, minimum=0):
     card = {
         "type": "custom:gauge-card-pro",
-        "header": title,
         "entity": entity,
+        "titles": {"primary": {"value": title}},
         "min": minimum,
         "max": maximum,
         "segments": segment_list,
@@ -257,29 +257,47 @@ system_switches = resolve_template_entities("switch")
 system_selects = resolve_template_entities("select")
 
 control_cards = []
-if system_switches:
+
+def control_icon(definition, default_icon):
+    icon = definition.get("icon")
+    return icon if isinstance(icon, str) and icon.startswith("mdi:") else default_icon
+
+for item in system_switches:
+    definition = template_entities["switch"][item["name"]]
+    control_cards.append({
+        "type": "custom:bubble-card",
+        "card_type": "separator",
+        "name": item["name"],
+        "icon": control_icon(definition, "mdi:toggle-switch"),
+    })
     control_cards.append({
         "type": "entities",
-        "title": "System-Wide Switches",
         "show_header_toggle": False,
-        "entities": system_switches,
-    })
-else:
-    control_cards.append({
-        "type": "markdown",
-        "content": "**System-Wide Switches**\n\nNo template switches were found in /config/Templates.",
+        "entities": [{"entity": item["entity"], "name": item["name"]}],
     })
 
-if system_selects:
+for item in system_selects:
+    definition = template_entities["select"][item["name"]]
+    control_cards.append({
+        "type": "custom:bubble-card",
+        "card_type": "separator",
+        "name": item["name"],
+        "icon": control_icon(definition, "mdi:form-dropdown"),
+    })
     control_cards.append({
         "type": "entities",
-        "title": "System-Wide Selects",
-        "entities": system_selects,
+        "entities": [{"entity": item["entity"], "name": item["name"]}],
     })
-else:
+
+if not system_switches:
     control_cards.append({
         "type": "markdown",
-        "content": "**System-Wide Selects**\n\nNo template selects were found in /config/Templates.",
+        "content": "No system-wide template switches were found in /config/Templates.",
+    })
+if not system_selects:
+    control_cards.append({
+        "type": "markdown",
+        "content": "No system-wide template selects were found in /config/Templates.",
     })
 
 footer = [
@@ -300,7 +318,6 @@ dashboard = {
         "dense_section_placement": False,
         "sections": [
             {
-                "title": "Live Power",
                 "type": "grid",
                 "cards": [battery_card, power_cards],
             },
@@ -309,13 +326,12 @@ dashboard = {
                 "cards": [],
             },
             {
-                "title": "System Controls",
                 "type": "grid",
                 "cards": control_cards,
             },
         ],
         "footer": {
-            "max_width": 1600,
+            "max_width": 600,
             "card": {
                 "type": "grid",
                 "columns": 4,
