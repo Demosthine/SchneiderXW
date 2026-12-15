@@ -171,13 +171,13 @@ for item in sensor_defs:
 
 if not inverter_slaves:
     raise SystemExit("ERROR: Could not identify any inverter slave from ModBus503 sensor definitions.")
-if not controller_slaves:
-    raise SystemExit("ERROR: Could not identify a charge-controller slave. Add controller sensor definitions to ModBus503; refusing to guess its count.")
-
 number_of_inverters = len(inverter_slaves)
 number_of_charge_controllers = len(controller_slaves)
 power_max = number_of_inverters * 6800
-pv_max = number_of_charge_controllers * 6000
+# The Gateway can expose aggregate MPPT PV power even when individual
+# charge-controller devices are not present in ModBus503. Keep the PV gauge
+# usable with a one-controller display scale in that case.
+pv_max = max(number_of_charge_controllers, 1) * 6000
 daily_power_max = (number_of_inverters + 1) * 6800
 daily_pv_max = (number_of_charge_controllers + 1) * 6000
 
