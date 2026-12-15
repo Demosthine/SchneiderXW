@@ -228,6 +228,7 @@ power_flow_card = {
             "entity": resolved["generator_power"],
             "display_zero": True,
             "state_type": "power",
+            "name": "Generator",
         },
     },
 }
