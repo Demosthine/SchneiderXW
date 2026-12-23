@@ -78,11 +78,14 @@ class OverviewTests(unittest.TestCase):
     def write_system(self, filename, hubs):
         (self.modbus / filename).write_text(yaml.safe_dump(hubs) + "# Old IP: 192.0.2.99\n")
 
-    def generate(self, overwrite=False, mode="generate"):
+    def generate(self, overwrite=False, mode="generate", order_json=None):
+        env = {**os.environ, "OVERWRITE": str(int(overwrite))}
+        env.pop("SYSTEM_ORDER_JSON", None)
+        if order_json is not None:
+            env["SYSTEM_ORDER_JSON"] = order_json
         return subprocess.run(
             [sys.executable, "-", str(self.config), mode],
-            input=GENERATOR, encoding="utf-8", capture_output=True,
-            env={**os.environ, "OVERWRITE": str(int(overwrite))},
+            input=GENERATOR, encoding="utf-8", capture_output=True, env=env,
         )
 
     def test_existence_preflight_all_four_states_and_no_writes(self):
@@ -179,6 +182,48 @@ class OverviewTests(unittest.TestCase):
                     self.assertEqual(heading["heading_style"], "title")
                     self.assertEqual(heading["heading"], f"System {chr(64 + index)}")
                     self.assertGreater(len(stack["cards"]), 1)
+
+    def test_system_discovery_is_alphabetical_and_read_only(self):
+        self.write_system("a-shop.yaml", fixture("Shop", "192.0.2.2"))
+        self.write_system("z-main.yaml", fixture("Main House", "192.0.2.1"))
+        result = self.generate(mode="list-systems")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        menu = json.loads(result.stdout)
+        self.assertEqual([entry["display"] for entry in menu], ["Main House", "Shop"])
+        self.assertEqual(menu[0]["name"], "SchneiderXW Main House")
+        self.assertEqual(menu[0]["ip"], "192.0.2.1")
+        self.assertEqual(menu[0]["file"], "z-main.yaml")
+        self.assertFalse(self.dashboard.exists())
+        self.assertEqual(self.config_file.read_text(), CONFIG)
+
+    def test_explicit_order_moves_entire_system_stack(self):
+        self.write_system("house.yaml", fixture("Main House", "192.0.2.1"))
+        self.write_system("shop.yaml", fixture("Shop", "192.0.2.2"))
+        order = json.dumps(["SchneiderXW Shop", "SchneiderXW Main House"])
+        dashboard = self.assert_success(self.generate(order_json=order))
+        grid = dashboard["views"][0]["cards"][0]
+        self.assertEqual(grid["columns"], 2)
+        self.assertIs(grid["square"], False)
+        stacks = grid["cards"]
+        self.assertEqual([s["cards"][0]["heading"] for s in stacks], ["Shop", "Main House"])
+        self.assertEqual(stacks[0]["cards"][0]["tap_action"]["url_path"], "http://192.0.2.2/")
+        self.assertEqual(stacks[0]["cards"][1]["entity"], "sensor.shop_battery_voltage")
+        self.assertEqual(stacks[1]["cards"][1]["entity"], "sensor.main_house_battery_voltage")
+
+    def test_stale_invalid_or_duplicate_order_does_not_write(self):
+        self.write_system("home.yaml", fixture("Home", "192.0.2.1"))
+        self.write_system("shop.yaml", fixture("Shop", "192.0.2.2"))
+        for order in (
+            ["SchneiderXW Home"],
+            ["SchneiderXW Home", "SchneiderXW Home"],
+            ["SchneiderXW Home", "SchneiderXW Missing"],
+            [1, 2],
+            {"SchneiderXW Home": 1, "SchneiderXW Shop": 2},
+        ):
+            with self.subTest(order=order):
+                self.assert_failed(self.generate(order_json=json.dumps(order)), "does not match")
+                self.assertEqual(self.config_file.read_text(), CONFIG)
+        self.assert_failed(self.generate(order_json="invalid JSON"), "Invalid system order")
 
     def test_registry_unique_id_resolves_renamed_entity(self):
         hubs = fixture("Home", "192.0.2.1")
@@ -312,8 +357,10 @@ if args[:2] in (["compose", "config"], ["compose", "ps"]):
 elif args[:2] == ["compose", "exec"]:
     if "check_config" in args:
         sys.exit(int(os.environ["TEST_CHECK_CONFIG"]))
-    if "-e" in args:
-        os.environ["OVERWRITE"] = args[args.index("-e") + 1].split("=", 1)[1]
+    for i, arg in enumerate(args):
+        if arg == "-e":
+            name, value = args[i + 1].split("=", 1)
+            os.environ[name] = value
     os.execv(sys.executable, [sys.executable, "-", os.environ["TEST_CONFIG"], args[-1]])
 else:
     sys.exit(2)
@@ -342,7 +389,92 @@ else:
         self.assertTrue(self.dashboard.is_file())
         self.assertIn("No existing dashboard file or Lovelace registration", result.stdout)
         self.assertNotIn("[y/N]", result.stdout + result.stderr)
+        self.assertNotIn("Enter system numbers", result.stdout + result.stderr)
+        self.assertIn("Selected dashboard order (left to right): Home", result.stdout + result.stderr)
         self.assertEqual(len(self.backups()), 1)
+
+    def add_systems(self):
+        (self.modbus / "shop.yml").write_text(yaml.safe_dump(fixture("Shop", "192.0.2.2")))
+        (self.modbus / "trailer.yaml").write_text(yaml.safe_dump(fixture("Trailer", "192.0.2.3")))
+
+    def headings(self):
+        grid = yaml.safe_load(self.dashboard.read_text())["views"][0]["cards"][0]
+        self.assertEqual(grid["columns"], 3)
+        self.assertIs(grid["square"], False)
+        return [stack["cards"][0]["heading"] for stack in grid["cards"]]
+
+    def test_choose_custom_order_during_first_install(self):
+        self.add_systems()
+        result = self.install("3, 1, 2\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("1. Home", output)
+        self.assertIn("2. Shop", output)
+        self.assertIn("3. Trailer", output)
+        self.assertIn("Selected dashboard order (left to right): Trailer -> Home -> Shop", output)
+        self.assertEqual(self.headings(), ["Trailer", "Home", "Shop"])
+
+    def test_reprompt_invalid_orders_until_valid_selection(self):
+        self.add_systems()
+        result = self.install("1,1,3\n1,2\n1,2,4\n1,,2,3\nabc\n2 3 1\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((result.stdout + result.stderr).count("Invalid order."), 5)
+        self.assertEqual(self.headings(), ["Shop", "Trailer", "Home"])
+
+    def test_enter_default_order(self):
+        self.add_systems()
+        result = self.install("\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.headings(), ["Home", "Shop", "Trailer"])
+
+    def test_eof_default_order_for_unattended_first_install(self):
+        self.add_systems()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.headings(), ["Home", "Shop", "Trailer"])
+
+    def test_cancel_or_invalid_then_eof_before_writes(self):
+        self.add_systems()
+        for answer in ("q\n", "1,1,3\n"):
+            with self.subTest(answer=answer):
+                result = self.install(answer)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("selection cancelled", result.stdout)
+                self.assertFalse(self.dashboard.exists())
+                self.assertFalse(self.backups())
+                self.assertEqual(self.config_file.read_text(), CONFIG)
+
+    def test_overwrite_approval_precedes_order_prompt_and_can_reorder(self):
+        self.add_systems()
+        self.assertEqual(self.install("3,2,1\n").returncode, 0)
+        original = self.dashboard.read_bytes()
+        config = self.config_file.read_bytes()
+        refused = self.install("n\n2,1,3\n")
+        self.assertEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertNotIn("Detected systems", refused.stdout + refused.stderr)
+        self.assertEqual(self.dashboard.read_bytes(), original)
+        cancelled = self.install("y\nq\n")
+        self.assertEqual(cancelled.returncode, 0, cancelled.stdout + cancelled.stderr)
+        self.assertIn("selection cancelled", cancelled.stdout)
+        self.assertEqual(self.dashboard.read_bytes(), original)
+        self.assertEqual(self.config_file.read_bytes(), config)
+        self.assertEqual(len(self.backups()), 1)
+        approved = self.install("y\n2,1,3\n")
+        self.assertEqual(approved.returncode, 0, approved.stdout + approved.stderr)
+        self.assertEqual(self.headings(), ["Shop", "Home", "Trailer"])
+        self.assertIn(original, [d.joinpath(FILE).read_bytes() for d in self.backups() if d.joinpath(FILE).exists()])
+
+    def test_failed_validation_after_custom_order_restores_previous_order(self):
+        self.add_systems()
+        self.assertEqual(self.install("3,2,1\n").returncode, 0)
+        original = self.dashboard.read_bytes()
+        config = self.config_file.read_bytes()
+        result = self.install("y\n1 2 3\n", check_config=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Rollback complete", result.stdout)
+        self.assertEqual(self.dashboard.read_bytes(), original)
+        self.assertEqual(self.config_file.read_bytes(), config)
+        self.assertEqual(self.headings(), ["Trailer", "Shop", "Home"])
 
     def test_decline_and_end_of_input_leave_existing_files_untouched(self):
         self.assertEqual(self.install().returncode, 0)
