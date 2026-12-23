@@ -41,29 +41,68 @@ cd "$HA_DIR"
 docker compose config --services | grep -Fxq homeassistant || die "Compose service 'homeassistant' was not found."
 docker compose ps --status running --services | grep -Fxq homeassistant || die "Home Assistant is not running."
 
-OVERWRITE=0
-if grep -Eq '^[[:space:]]{4}schneiderxw-multisystem-overview:[[:space:]]*(#.*)?$' "$CONFIG_YAML"; then
-    printf '\nDashboard registration "schneiderxw-multisystem-overview" already exists.\n'
-    read -r -p "Overwrite the existing registration and dashboard file? [y/N]: " answer
-    case "$answer" in
-        [Yy]|[Yy][Ee][Ss]) OVERWRITE=1 ;;
-        *) log "User declined overwrite. No files were changed."; exit 0 ;;
-    esac
-fi
-export OVERWRITE
-
-log "Discovering ModBus503 systems and generating the dashboard."
-docker compose exec -T -e OVERWRITE="$OVERWRITE" homeassistant python - <<'PY'
+# Use the same generator for the read-only existence check and actual install,
+# so the prompt and writer agree on what constitutes an existing dashboard.
+GENERATOR="$(cat <<'PY'
 import ipaddress
 import json
 import os
 import re
-from datetime import datetime
+import sys
 from pathlib import Path
 
 import yaml
 
-config = Path("/config")
+config = Path(sys.argv[1])
+config_file = config / "configuration.yaml"
+dash_dir = config / "Dashboards"
+dashboard_file = dash_dir / "SchneiderXW-MultiSystem-Overview.yaml"
+DASHBOARD_KEY = "schneiderxw-multisystem-overview"
+
+def entries(node, label):
+    # compose() inspects source locations without resolving HA !include,
+    # !secret or other custom tags. Only edit ordinary inline mappings.
+    if not isinstance(node, yaml.MappingNode) or node.tag != "tag:yaml.org,2002:map" or node.flow_style:
+        raise SystemExit(f"ERROR: {label} must be an inline block mapping. No files were written.")
+    result = {}
+    for name, value in node.value:
+        if not isinstance(name, yaml.ScalarNode) or name.value in result:
+            raise SystemExit(f"ERROR: Non-scalar or duplicate key in {label}. No files were written.")
+        result[name.value] = (name, value)
+    return result
+
+def read_lovelace(text):
+    root = entries(yaml.compose(text), "configuration.yaml")
+    if "lovelace" not in root:
+        raise SystemExit("ERROR: configuration.yaml has no top-level lovelace: section.")
+    lovelace = root["lovelace"][1]
+    lovelace_entries = entries(lovelace, "lovelace")
+    dashboard_entries = {}
+    if "dashboards" in lovelace_entries:
+        dashboards = lovelace_entries["dashboards"][1]
+        if not (isinstance(dashboards, yaml.MappingNode) and not dashboards.value):
+            dashboard_entries = entries(dashboards, "lovelace.dashboards")
+    return lovelace, lovelace_entries, dashboard_entries
+
+if config_file.is_symlink() or dashboard_file.is_symlink() or dash_dir.is_symlink():
+    raise SystemExit("ERROR: Refusing to replace symlinked configuration or dashboard paths.")
+if dashboard_file.exists() and not dashboard_file.is_file():
+    raise SystemExit("ERROR: The dashboard path exists but is not a regular file.")
+text = config_file.read_text(encoding="utf-8")
+lovelace, lovelace_entries, dashboard_entries = read_lovelace(text)
+file_exists = dashboard_file.is_file()
+registration_exists = DASHBOARD_KEY in dashboard_entries
+mode = sys.argv[2] if len(sys.argv) > 2 else "generate"
+if mode == "check-existing":
+    print("both" if file_exists and registration_exists else
+          "file" if file_exists else "registration" if registration_exists else "none")
+    sys.exit(0)
+if mode != "generate":
+    raise SystemExit(f"ERROR: Unknown generator mode: {mode}")
+overwrite = os.environ.get("OVERWRITE") == "1"
+if (file_exists or registration_exists) and not overwrite:
+    raise SystemExit("ERROR: Existing dashboard file or registration; overwrite was not approved.")
+
 modbus_dir = config / "ModBus503"
 if not modbus_dir.is_dir():
     raise SystemExit("ERROR: /config/ModBus503 does not exist.")
@@ -82,13 +121,16 @@ def walk(value):
             yield from walk(child)
 
 def as_number(value):
-    if isinstance(value, int):
+    if type(value) is int:
         return value
     if isinstance(value, str):
         try:
             return int(value, 0)
         except ValueError:
-            return None
+            try:
+                return int(value, 10)
+            except ValueError:
+                return None
     return None
 
 def slug(value):
@@ -108,39 +150,52 @@ def first_system_name(document):
                 return value.strip()
     return None
 
-def find_ips(text, documents):
+def find_ips(documents):
+    # Read actual hub settings, never example/old IPs left in YAML comments
+    # or register addresses from nested sensor definitions.
     found = set()
-    for candidate in re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", text):
-        try:
-            found.add(str(ipaddress.IPv4Address(candidate)))
-        except ipaddress.AddressValueError:
-            pass
-    for node in walk(documents):
-        for key in ("host", "ip", "ip_address", "host_ip", "server", "address"):
-            value = node.get(key)
-            if isinstance(value, str):
-                try:
-                    found.add(str(ipaddress.IPv4Address(value.strip())))
-                except ipaddress.AddressValueError:
-                    pass
+    for document in documents:
+        hubs = document if isinstance(document, list) else [document]
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            for key in ("host", "ip", "ip_address", "host_ip", "server", "address"):
+                value = hub.get(key)
+                if isinstance(value, str):
+                    try:
+                        found.add(str(ipaddress.IPv4Address(value.strip())))
+                    except ipaddress.AddressValueError:
+                        pass
     return sorted(found)
 
 registry_by_name = {}
+registry_by_unique_id = {}
 registry_file = config / ".storage" / "core.entity_registry"
 if registry_file.is_file():
     try:
         registry = json.loads(registry_file.read_text(encoding="utf-8"))
         for entry in registry.get("data", {}).get("entities", []):
-            domain = entry.get("entity_id", "").split(".", 1)[0]
-            original = entry.get("original_name") or entry.get("name")
-            if original:
-                registry_by_name[(domain, original)] = entry.get("entity_id")
+            entity = entry.get("entity_id", "")
+            if not entity.startswith("sensor.") or entry.get("platform") not in (None, "modbus"):
+                continue
+            for name in {entry.get("original_name"), entry.get("name")} - {None, ""}:
+                registry_by_name.setdefault(name, set()).add(entity)
+            if entry.get("unique_id"):
+                registry_by_unique_id.setdefault(str(entry["unique_id"]), set()).add(entity)
     except Exception as exc:
         raise SystemExit(f"ERROR: Could not read Home Assistant entity registry: {exc}")
 
 def entity_id(definition):
     name = str(definition["name"]).strip()
-    return registry_by_name.get(("sensor", name)) or f"sensor.{slug(name)}"
+    unique_id = definition.get("unique_id")
+    matches = registry_by_unique_id.get(str(unique_id), set()) if unique_id is not None else set()
+    if not matches:
+        matches = registry_by_name.get(name, set())
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous Home Assistant entity for {name!r}: {', '.join(sorted(matches))}")
+    if matches:
+        return next(iter(matches))
+    return f"sensor.{slug(name)}"
 
 REGISTER = {
     "dc_voltage": 0x009C, "load_power": 0x005E, "load_frequency": 0x006A,
@@ -174,13 +229,11 @@ def select_sensor(sensors, key, slave=1):
     terms = ALIASES[key]
     matches = [s for s in sensors
                if (slave is None or as_number(s.get("slave")) == slave)
-               and any(term in normalized(s.get("name", "")) for term in terms)]
+               and any(f" {term} " in f" {normalized(s.get('name', ''))} " for term in terms)]
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
-        matches.sort(key=lambda s: len(str(s.get("name", ""))))
-        if len(str(matches[0].get("name", ""))) < len(str(matches[1].get("name", ""))):
-            return matches[0]
+        raise ValueError(f"Ambiguous sensor for {key}: " + ", ".join(str(s["name"]) for s in matches))
     return None
 
 def system_icon(title):
@@ -218,7 +271,7 @@ for path in files:
         errors.append(f"{path.name}: multiple different system names were found: {', '.join(sorted(set(names)))}")
         continue
     system_name = names[0]
-    ips = find_ips(raw, documents)
+    ips = find_ips(documents)
     if len(ips) != 1:
         errors.append(f"{path.name} ({system_name}): expected exactly one system IP address, found {len(ips)}: {ips}")
         continue
@@ -233,16 +286,28 @@ for path in files:
         continue
 
     selected = {}
+    prefix = f"{path.name} ({system_name})"
     for key in ("dc_voltage", "load_power", "load_frequency", "grid_power",
                 "grid_frequency", "generator_power", "generator_frequency",
-                "charging_power", "discharge_power"):
-        selected[key] = select_sensor(
-            sensors, key, slave=(None if key == "charging_power" else 1)
-        )
-        if selected[key] is None:
-            errors.append(f"{path.name} ({system_name}): required sensor '{key}' was not found.")
-    pv = select_sensor(sensors, "mppt_pv_power")
-    if any(selected[key] is None for key in selected):
+                "charging_power", "discharge_power", "mppt_pv_power"):
+        try:
+            selected[key] = select_sensor(
+                sensors, key, slave=(None if key == "charging_power" else 1)
+            )
+            if selected[key] is None and key != "mppt_pv_power":
+                errors.append(f"{prefix}: required sensor '{key}' was not found.")
+        except ValueError as exc:
+            errors.append(f"{prefix}: {exc}")
+            selected[key] = None
+    pv = selected["mppt_pv_power"]
+    if any(selected[key] is None for key in selected if key != "mppt_pv_power"):
+        continue
+    try:
+        resolved = {key: entity_id(sensor) for key, sensor in selected.items() if sensor}
+        if len(set(resolved.values())) != len(resolved):
+            raise ValueError("Multiple overview metrics resolved to the same sensor entity.")
+    except ValueError as exc:
+        errors.append(f"{prefix}: {exc}")
         continue
 
     display = re.sub(r"^SchneiderXW\s+", "", system_name, flags=re.IGNORECASE).strip()
@@ -275,18 +340,22 @@ for path in files:
         ],
     ))
 
-    inverter_slaves = set()
     controller_slaves = set()
     for sensor in sensors:
         slave = as_number(sensor.get("slave"))
-        if slave in (None, 1):
+        if slave not in (None, 1) and any(
+            term in normalized(sensor.get("name", ""))
+            for term in ("mppt", "charge controller", "solar charger")
+        ):
+            controller_slaves.add(slave)
+    inverter_slaves = set()
+    for sensor in sensors:
+        slave = as_number(sensor.get("slave"))
+        if slave in (None, 1) or slave in controller_slaves:
             continue
         name = normalized(sensor.get("name", ""))
-        if any(term in name for term in ("mppt", "charge controller", "solar charger")):
-            controller_slaves.add(slave)
-        if as_number(sensor.get("address")) == 0x0040 and "device state" in name and slave not in controller_slaves:
-            inverter_slaves.add(slave)
-        elif any(term in name for term in ("inverter", "master")) and slave not in controller_slaves:
+        if (as_number(sensor.get("address")) == 0x0040 and "device state" in name
+                or any(term in name for term in ("inverter", "master"))):
             inverter_slaves.add(slave)
     power_max = max(len(inverter_slaves), 1) * 6800
 
@@ -303,6 +372,7 @@ for path in files:
 
     systems.append({
         "name": system_name, "display": display, "ip": ips[0], "file": path.name,
+        "resolved": resolved,
         "card": {"type": "vertical-stack", "cards": cards},
     })
 
@@ -313,6 +383,16 @@ if not systems:
 if len({s["name"] for s in systems}) != len(systems):
     raise SystemExit("ERROR: Duplicate system names were found across ModBus503 files.")
 
+owners = {}
+for system in systems:
+    for entity in system["resolved"].values():
+        previous = owners.setdefault(entity, system["name"])
+        if previous != system["name"]:
+            raise SystemExit(
+                f"ERROR: Sensor {entity} resolves to both {previous!r} and {system['name']!r}. "
+                "Check the ModBus503 names and Home Assistant entity registry."
+            )
+
 systems.sort(key=lambda s: s["display"].casefold())
 column_count = len(systems)
 dashboard = {
@@ -322,7 +402,7 @@ dashboard = {
         "cards": [{
             "type": "custom:layout-card", "layout_type": "custom:grid-layout",
             "layout": {
-                "grid-template-columns": f"repeat({column_count}, minmax(280px, 1fr))",
+                "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
                 "grid-auto-flow": "row", "grid-gap": "12px", "align-items": "start",
             },
             "cards": [s["card"] for s in systems],
@@ -330,85 +410,156 @@ dashboard = {
     }],
 }
 
-dash_dir = config / "Dashboards"
-dash_dir.mkdir(parents=True, exist_ok=True)
-dashboard_file = dash_dir / "SchneiderXW-MultiSystem-Overview.yaml"
-if dashboard_file.exists():
-    if os.environ.get("OVERWRITE") != "1":
-        raise SystemExit("ERROR: Dashboard file already exists and overwrite was not approved.")
-    backup = dashboard_file.with_name(
-        dashboard_file.name + ".backup." + datetime.now().strftime("%Y%m%d-%H%M%S")
-    )
-    backup.write_bytes(dashboard_file.read_bytes())
-dashboard_file.write_text(yaml.safe_dump(dashboard, sort_keys=False, allow_unicode=True), encoding="utf-8")
+def last_line(node):
+    # A block collection's end mark may point at the next sibling or its
+    # leading comments. Use its last content node to preserve those lines.
+    if isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and not node.flow_style:
+        if isinstance(node, yaml.MappingNode) and node.value:
+            return max(last_line(child) for pair in node.value[-1:] for child in pair)
+        if isinstance(node, yaml.SequenceNode) and node.value:
+            return last_line(node.value[-1])
+    return node.end_mark.line + (node.end_mark.column > 0)
 
-config_file = config / "configuration.yaml"
-text = config_file.read_text(encoding="utf-8")
-if not re.search(r"(?m)^lovelace\s*:", text):
-    raise SystemExit("ERROR: configuration.yaml has no top-level lovelace: section.")
+def registration(indent):
+    data = {
+        DASHBOARD_KEY: {
+            "mode": "yaml", "filename": "Dashboards/SchneiderXW-MultiSystem-Overview.yaml",
+            "title": "Multi-System Overview", "icon": "mdi:view-dashboard",
+            "show_in_sidebar": True,
+        },
+    }
+    return [(" " * indent) + line for line in yaml.safe_dump(data, sort_keys=False).splitlines(keepends=True)]
 
-key = "schneiderxw-multisystem-overview"
-registration = (
-    f"    {key}:\n"
-    "      mode: yaml\n"
-    "      filename: Dashboards/SchneiderXW-MultiSystem-Overview.yaml\n"
-    "      title: Multi-System Overview\n"
-    "      icon: mdi:view-dashboard\n"
-    "      show_in_sidebar: true\n"
-)
-entry = re.search(rf"(?m)^    {re.escape(key)}\s*:", text)
-if entry:
-    if os.environ.get("OVERWRITE") != "1":
-        raise SystemExit("ERROR: Dashboard registration exists but overwrite was not approved.")
-    start = entry.start()
-    end = len(text)
-    for match in re.finditer(r"(?m)^", text[entry.end():]):
-        pos = entry.end() + match.start()
-        line_end = text.find("\n", pos)
-        if line_end < 0:
-            line_end = len(text)
-        line = text[pos:line_end]
-        if re.match(r"^    [A-Za-z0-9_-]+\s*:", line) or (line.strip() and not line.startswith("      ")):
-            end = pos
-            break
-    text = text[:start] + registration + text[end:]
-elif re.search(r"(?m)^  dashboards\s*:", text):
-    match = re.search(r"(?m)^(  dashboards\s*:\s*\n)", text)
-    if not match:
-        raise SystemExit("ERROR: Could not safely locate lovelace dashboards section.")
-    text = text[:match.end()] + registration + text[match.end():]
+lines = text.splitlines(keepends=True)
+if lines and not lines[-1].endswith("\n"):
+    lines[-1] += "\n"
+
+if "dashboards" in lovelace_entries:
+    dashboards_key, dashboards = lovelace_entries["dashboards"]
+    if isinstance(dashboards, yaml.MappingNode) and not dashboards.value:
+        # Replace an explicit empty mapping (dashboards: {}) with a block.
+        idx = dashboards_key.start_mark.line
+        indent = dashboards_key.start_mark.column
+        lines[idx:last_line(dashboards)] = [" " * indent + "dashboards:\n"] + registration(indent + 2)
+    else:
+        if DASHBOARD_KEY in dashboard_entries:
+            old_key, old_value = dashboard_entries[DASHBOARD_KEY]
+            lines[old_key.start_mark.line:max(last_line(old_key), last_line(old_value))] = registration(old_key.start_mark.column)
+        else:
+            idx = last_line(dashboards)
+            lines[idx:idx] = registration(dashboards.value[0][0].start_mark.column)
 else:
-    match = re.search(r"(?m)^lovelace\s*:\s*(?:#.*)?(?:\r?\n)", text)
-    if not match:
-        raise SystemExit("ERROR: Could not safely locate lovelace section.")
-    start = match.end()
-    next_top = re.search(r"(?m)^[A-Za-z_][A-Za-z0-9_]*\s*:", text[start:])
-    end = start + next_top.start() if next_top else len(text)
-    text = text[:end] + "  dashboards:\n" + registration + text[end:]
-
-config_backup = config_file.with_name("configuration.yaml.backup.schneiderxw-multisystem-dashboard")
-config_backup.write_bytes(config_file.read_bytes())
-config_file.write_text(text, encoding="utf-8")
+    idx = last_line(lovelace)
+    indent = lovelace.value[0][0].start_mark.column
+    lines[idx:idx] = [" " * indent + "dashboards:\n"] + registration(indent + 2)
+updated = "".join(lines)
+# Parse the exact candidate again; do not write malformed or misplaced YAML.
+new_root = entries(yaml.compose(updated), "updated configuration.yaml")
+new_lovelace = entries(new_root["lovelace"][1], "updated lovelace")
+new_dashboards = entries(new_lovelace["dashboards"][1], "updated lovelace.dashboards")
+if DASHBOARD_KEY not in new_dashboards:
+    raise SystemExit("ERROR: Overview registration could not be verified.")
+# All discovery and registration checks passed. The shell retains snapshots
+# of both files and restores them if either write or check_config fails.
+dash_dir.mkdir(parents=True, exist_ok=True)
+dashboard_file.write_text(yaml.safe_dump(dashboard, sort_keys=False, allow_unicode=True), encoding="utf-8")
+config_file.write_text(updated, encoding="utf-8")
 
 print(f"Created: {dashboard_file}")
-print(f"Registered dashboard: {key}")
+print(f"Registered dashboard: {DASHBOARD_KEY}")
 print(f"Systems discovered: {column_count}")
 for system in systems:
     print(f"  - {system['display']}: {system['ip']} ({system['file']}); {len(system['card']['cards']) - 1} gauges")
+    for metric, entity in system["resolved"].items():
+        print(f"      {metric}: {entity}")
+    if "mppt_pv_power" not in system["resolved"]:
+        print("      MPPT PV Power not configured; gauge omitted.")
 print("Home Assistant was not restarted.")
 PY
+)"
+
+log "Checking whether Multi-System Overview already exists."
+if ! EXISTING="$(docker compose exec -T homeassistant python - /config check-existing <<< "$GENERATOR")"; then
+    die "Could not safely determine existing dashboard status. No dashboard files were changed."
+fi
+OVERWRITE=0
+case "$EXISTING" in
+    none) log "No existing dashboard file or Lovelace registration was found." ;;
+    both|file|registration)
+        case "$EXISTING" in
+            both) log "Existing dashboard YAML file and Lovelace registration found." ;;
+            file) log "Existing dashboard YAML file found; Lovelace registration is missing." ;;
+            registration) log "Existing Lovelace registration found; dashboard YAML file is missing." ;;
+        esac
+        answer=""
+        printf "%s" "Overwrite the existing Multi-System Overview dashboard and registration? [y/N]: " >&2
+        read -r answer || true
+        case "$answer" in
+            [Yy]|[Yy][Ee][Ss])
+                OVERWRITE=1
+                log "User approved overwrite."
+                ;;
+            *)
+                log "Overwrite not approved. No dashboard or configuration files were changed."
+                exit 0
+                ;;
+        esac
+        ;;
+    *) die "Unexpected dashboard existence-check result: $EXISTING" ;;
+esac
+
+# Keep a complete before-image of both files until generation and HA validation
+# succeed. Unique backup directories also prevent same-second backup collisions.
+BACKUP_DIR="$(mktemp -d "$CONFIG_DIR/.schneiderxw-overview-backup.XXXXXXXX")"
+cp -a "$CONFIG_YAML" "$BACKUP_DIR/configuration.yaml"
+HAD_DASHBOARD_DIR=0
+HAD_DASHBOARD=0
+[[ ! -d "$DASHBOARD_DIR" ]] || HAD_DASHBOARD_DIR=1
+if [[ -e "$DASHBOARD_FILE" ]]; then
+    cp -a "$DASHBOARD_FILE" "$BACKUP_DIR/SchneiderXW-MultiSystem-Overview.yaml"
+    HAD_DASHBOARD=1
+fi
+log "Saved pre-install backup to $BACKUP_DIR."
+rollback() {
+    local rc=$?
+    if (( rc == 0 )); then return; fi
+    trap - EXIT
+    log "Installation did not complete; restoring both original files."
+    local failed=0
+    cp -a --remove-destination "$BACKUP_DIR/configuration.yaml" "$CONFIG_YAML" || failed=1
+    if (( HAD_DASHBOARD )); then
+        cp -a --remove-destination "$BACKUP_DIR/SchneiderXW-MultiSystem-Overview.yaml" "$DASHBOARD_FILE" || failed=1
+    else
+        rm -f "$DASHBOARD_FILE" || failed=1
+        if (( ! HAD_DASHBOARD_DIR )) && [[ -d "$DASHBOARD_DIR" ]]; then
+            rmdir "$DASHBOARD_DIR" || true
+        fi
+    fi
+    if (( failed )); then
+        log "ERROR: Automatic rollback was incomplete. Recover original files from $BACKUP_DIR."
+    else
+        log "Rollback complete. Home Assistant was not restarted."
+    fi
+    exit "$rc"
+}
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+log "Discovering ModBus503 systems and generating the dashboard."
+docker compose exec -T -e OVERWRITE="$OVERWRITE" homeassistant python - /config generate <<< "$GENERATOR"
 
 log "Validating Home Assistant configuration."
 if ! docker compose exec -T homeassistant python -m homeassistant --script check_config --config /config; then
-    log "ERROR: Home Assistant validation failed. Restoring configuration.yaml backup."
-    cp -a "$CONFIG_DIR/configuration.yaml.backup.schneiderxw-multisystem-dashboard" "$CONFIG_YAML"
-    die "Validation failed. Inspect $DASHBOARD_FILE; no restart was performed."
+    die "Home Assistant configuration validation failed."
 fi
 
 chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$DASHBOARD_DIR" "$DASHBOARD_FILE"
 chmod 0755 "$DASHBOARD_DIR"
 chmod 0644 "$DASHBOARD_FILE"
+trap - EXIT INT TERM
 log "Home Assistant configuration validation succeeded."
+log "Original files retained in $BACKUP_DIR."
 log "Dashboard generated at $DASHBOARD_FILE."
 log "Home Assistant was not restarted."
 log "After restarting Home Assistant, open the Multi-System Overview dashboard from the sidebar."

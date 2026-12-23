@@ -12,6 +12,7 @@ Bash setup and maintenance scripts for Raspberry Pi OS. Scripts display output i
 | `Install-Docker.sh` | Install Docker Engine, containerd, and Docker Compose | `/var/log/install-docker.log` |
 | `Install-HomeAssistant.sh` | Deploy Home Assistant Container using the installed Docker Engine | `/var/log/install-homeassistant.log` |
 | `Install-HADashboardResources.sh` | Independently install and validate the eight dashboard resources, including the complete pinned Plotly bundle | `/var/log/install-ha-dashboard-resources.log` |
+| `Install-SchneiderXWOverviewDashboard.sh` | Generate and safely register a multi-system Overview dashboard | `/var/log/install-schneiderxw-overview-dashboard.log` |
 | `Install-PlotlyGraphCard.sh` | Independently install all JavaScript assets from Plotly Graph Card release `v4.0.2` and register its Lovelace resource | No persistent log file |
 | `Configure-SchneiderXW.sh` | Create SchneiderXW YAML folders, migrate existing configuration, set Recorder options, and validate downloaded configuration files | `/var/log/configure-schneiderxw.log` |
 
@@ -194,6 +195,40 @@ sudo bash ./Install-HADashboardResources.sh
 ```
 
 The dashboard installer does not reinstall Docker, reconfigure Tailscale, modify Samba, or restart Home Assistant. It stages the seven other card resources and the complete Plotly `v4.0.2` JavaScript release bundle before installation. The Plotly bundle is downloaded and validated through the shared `PlotlyGraphCard.sh` helper, which is also used by the standalone Plotly installer. Existing Plotly JavaScript files are refreshed as a bundle; unrelated files in the Plotly directory are preserved. Replaced files are backed up, and Home Assistant configuration validation is run before completion. The log is `/var/log/install-ha-dashboard-resources.log`.
+
+### Standalone multi-system Overview dashboard
+
+After Home Assistant, the dashboard resources, and the system ModBus503 YAML definitions are installed, run:
+
+```bash
+cd ~/SchneiderXW/raspberry-pi-setup
+bash -n Install-SchneiderXWOverviewDashboard.sh
+sudo bash ./Install-SchneiderXWOverviewDashboard.sh
+```
+
+The installer reads one named system per `ModBus503/*.yaml` or `*.yml` file in the Home Assistant configuration directory and generates `Dashboards/SchneiderXW-MultiSystem-Overview.yaml`. Its sidebar registration is `lovelace.dashboards.schneiderxw-multisystem-overview`. The dashboard displays system-specific voltage, load, grid, generator, charging and discharging gauges, plus MPPT PV power when that sensor is configured. Columns wrap to fit available screen width. The system heading links to the configured Gateway IPv4 address.
+
+Before generating anything, the installer checks both the dashboard file and the scoped Lovelace registration:
+
+| Existing YAML file | Existing registration | Installer action |
+| --- | --- | --- |
+| No | No | Generate and register without an overwrite prompt. |
+| Yes | Yes | Ask for overwrite approval. |
+| Yes | No | Ask before replacing the existing file and creating the registration. |
+| No | Yes | Ask before regenerating the missing file and replacing the registration. |
+
+Only an explicit `y` or `yes` (case insensitive) authorizes overwrite. Enter, EOF or any other response cancels without modifying either file. On approval, the installer retains a uniquely named backup directory (`.schneiderxw-overview-backup.*` under the HA configuration directory) with original copies. A failed generation or Home Assistant configuration check restores the previous registration and dashboard, or removes the newly created dashboard when none existed. Other dashboard registrations and Home Assistant include tags are preserved. Lovelace and its dashboards must use inline YAML mappings rather than external includes; an unsupported structure stops the installer.
+
+The current Gateway slave 1 Grid Power (0x0052) and Discharge Power (0x004A) mappings are retained. The log lists the resolved entity IDs by system so they can be checked against the live entity registry. Ambiguous sensor definitions and cross-system entity collisions stop generation rather than silently choosing a different sensor. The existing nominal gauge scales (6,800 W per detected inverter and 6,000 W per detected controller) are display assumptions, not equipment ratings or protection settings.
+
+The script does not restart Home Assistant. After validation succeeds, restart Home Assistant at a convenient time and open **Multi-System Overview** in the sidebar. Review the gauges against the actual devices before relying on the display.
+
+For isolated regression tests (requires Python 3 and PyYAML; no Home Assistant installation is required):
+
+```bash
+cd ~/SchneiderXW
+python3 -m unittest discover -s raspberry-pi-setup/tests -v
+```
 
 ### Standalone Plotly Graph Card installation
 
