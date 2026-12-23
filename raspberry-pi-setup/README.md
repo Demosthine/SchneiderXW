@@ -235,7 +235,21 @@ Use commas or spaces between numbers; every system must appear exactly once. Ent
 
 After selection, the installer retains a uniquely named backup directory (`.schneiderxw-overview-backup.*` under the HA configuration directory) with original copies. A failed generation or Home Assistant configuration check restores the previous registration and dashboard, or removes the newly created dashboard when none existed. Other dashboard registrations and Home Assistant include tags are preserved. Lovelace and its dashboards must use inline YAML mappings rather than external includes; an unsupported structure stops the installer.
 
-The current Gateway slave 1 Grid Power (0x0052) and Discharge Power (0x004A) mappings are retained. The log lists the resolved entity IDs by system so they can be checked against the live entity registry. Ambiguous sensor definitions and cross-system entity collisions stop generation rather than silently choosing a different sensor. The existing nominal gauge scales (6,800 W per detected inverter and 6,000 W per detected controller) are display assumptions, not equipment ratings or protection settings.
+The current Gateway slave 1 Grid Power (0x0052) and Discharge Power (DC inverting, 0x004A) mappings are retained. The log lists detected device counts and resolved entity IDs by system so they can be checked against the live entity registry. Ambiguous sensor definitions and cross-system entity collisions stop generation rather than silently choosing a different sensor.
+
+Gauge Card Pro defaults are calculated separately for each discovered system. Existing gauge names and vertical order are unchanged. Let N be the number of unique detected inverter slaves, and C the number of unique detected charge-controller slaves.
+
+| Gauge | Min | Max | Secondary entity | Color positions |
+| --- | ---: | ---: | --- | --- |
+| DC Voltage (battery voltage) | 45 V | 58 V | — | 0 red, 48 orange, 49 yellow, 53 green |
+| Load Power | 0 | N × 6,800 W | Load Frequency | 0 green, 60% yellow, 80% red |
+| Grid Power | 0 | N × 6,800 W | Grid Frequency | 0 green, 60% yellow, 80% red |
+| Generator Power | 0 | N × 6,800 W | Generator Frequency | 0 green, 60% yellow, 80% red |
+| Charging Power | 0 | N × 3,000 W | — | 0 green, 60% yellow, 80% red |
+| Discharge Power (DC inverting power) | 0 | N × 3,000 W | — | 0 green, 60% yellow, 80% red |
+| MPPT PV Power | 0 | C × 6,000 W | — | 0 green, 60% yellow, 80% red |
+
+Color positions use Gauge Card Pro's numeric `pos` values (percentages in the table are calculated from each gauge's maximum). The existing needle and gradient presentation is retained. If the aggregate Gateway definition has no individually discoverable devices, the installer warns and uses the existing one-device display fallback instead of a zero-width range. The MPPT gauge is omitted when no PV power sensor exists. These nominal gauge scales are display assumptions, not equipment ratings or protection settings.
 
 The script does not restart Home Assistant. After validation succeeds, restart Home Assistant at a convenient time and open **Multi-System Overview** in the sidebar. Review the gauges against the actual devices before relying on the display.
 
