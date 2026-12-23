@@ -41,8 +41,8 @@ cd "$HA_DIR"
 docker compose config --services | grep -Fxq homeassistant || die "Compose service 'homeassistant' was not found."
 docker compose ps --status running --services | grep -Fxq homeassistant || die "Home Assistant is not running."
 
-# Use the same generator for the read-only existence check and actual install,
-# so the prompt and writer agree on what constitutes an existing dashboard.
+# Reuse the generator for both read-only checks and the actual install so
+# the existence check, system menu, and writer use the same discovery rules.
 GENERATOR="$(cat <<'PY'
 import ipaddress
 import json
@@ -97,10 +97,10 @@ if mode == "check-existing":
     print("both" if file_exists and registration_exists else
           "file" if file_exists else "registration" if registration_exists else "none")
     sys.exit(0)
-if mode != "generate":
+if mode not in ("list-systems", "generate"):
     raise SystemExit(f"ERROR: Unknown generator mode: {mode}")
 overwrite = os.environ.get("OVERWRITE") == "1"
-if (file_exists or registration_exists) and not overwrite:
+if mode == "generate" and (file_exists or registration_exists) and not overwrite:
     raise SystemExit("ERROR: Existing dashboard file or registration; overwrite was not approved.")
 
 modbus_dir = config / "ModBus503"
@@ -393,7 +393,28 @@ for system in systems:
                 "Check the ModBus503 names and Home Assistant entity registry."
             )
 
-systems.sort(key=lambda s: s["display"].casefold())
+systems.sort(key=lambda s: (s["display"].casefold(), s["name"]))
+if mode == "list-systems":
+    # Only emit JSON to stdout; the host displays the menu and reads stdin.
+    print(json.dumps([{k: system[k] for k in ("name", "display", "ip", "file")}
+                      for system in systems]))
+    sys.exit(0)
+
+# Accept stable system names rather than menu positions. If the ModBus503
+# system set changed after the user made a choice, do not remap silently.
+if "SYSTEM_ORDER_JSON" in os.environ:
+    by_name = {system["name"]: system for system in systems}
+    try:
+        order = json.loads(os.environ["SYSTEM_ORDER_JSON"])
+    except ValueError:
+        raise SystemExit("ERROR: Invalid system order. No files were written.")
+    if (not isinstance(order, list) or
+            any(not isinstance(name, str) for name in order) or
+            len(order) != len(by_name) or set(order) != set(by_name)):
+        raise SystemExit("ERROR: System order does not match the discovered systems. "
+                         "The system set may have changed; rerun the installer. No files were written.")
+    systems = [by_name[name] for name in order]
+
 column_count = len(systems)
 dashboard = {
     "title": "Multi-System Overview",
@@ -467,7 +488,7 @@ config_file.write_text(updated, encoding="utf-8")
 
 print(f"Created: {dashboard_file}")
 print(f"Registered dashboard: {DASHBOARD_KEY}")
-print(f"Systems discovered: {column_count}")
+print(f"Systems discovered: {column_count} (in left-to-right dashboard order)")
 for system in systems:
     print(f"  - {system['display']}: {system['ip']} ({system['file']}); {len(system['card']['cards']) - 1} gauges")
     for metric, entity in system["resolved"].items():
@@ -508,6 +529,75 @@ case "$EXISTING" in
     *) die "Unexpected dashboard existence-check result: $EXISTING" ;;
 esac
 
+# Discover and validate the same set of systems that will populate the grid.
+# This step and the selection prompt happen before backups or file writes.
+log "Discovering systems for the left-to-right dashboard order."
+if ! SYSTEMS_JSON="$(docker compose exec -T homeassistant python - /config list-systems <<< "$GENERATOR")"; then
+    die "Could not discover the systems. No dashboard files were changed."
+fi
+
+# Run the menu on the host so Docker's stdin remains dedicated to the Python
+# generator. Human-readable prompts go to stderr; stdout carries ordered names.
+SELECT_ORDER="$(cat <<'SELECTOR'
+import json
+import re
+import sys
+
+systems = json.loads(sys.argv[1])
+count = len(systems)
+if not count:
+    raise SystemExit("ERROR: No systems discovered.")
+
+print("\nDetected systems (alphabetical default):", file=sys.stderr)
+for i, system in enumerate(systems, 1):
+    print(f"  {i}. {system['display']} ({system['ip']}) - {system['file']}", file=sys.stderr)
+
+order = list(range(1, count + 1))
+if count > 1:
+    invalid_attempt = False
+    while True:
+        print("\nEnter system numbers in desired left-to-right order "
+              f"(e.g. {', '.join(map(str, reversed(order)))}) "
+              "[Enter = alphabetical, q = cancel]: ", end="", file=sys.stderr, flush=True)
+        try:
+            choice = input().strip()
+        except EOFError:
+            if invalid_attempt:
+                sys.exit(2)
+            choice = ""
+        if not choice:
+            break
+        if choice.lower() == "q":
+            sys.exit(2)
+        if re.fullmatch(r"[0-9]+(?:(?:\s*,\s*|\s+)[0-9]+)*", choice):
+            try:
+                proposed = [int(value) for value in re.split(r"[\s,]+", choice)]
+            except ValueError:
+                proposed = []
+            if len(proposed) == count and set(proposed) == set(order):
+                order = proposed
+                break
+        invalid_attempt = True
+        print(f"Invalid order. Enter each number 1 through {count} exactly once.",
+              file=sys.stderr)
+
+selected = [systems[i - 1] for i in order]
+print("Selected dashboard order (left to right): " +
+      " -> ".join(system["display"] for system in selected), file=sys.stderr)
+print(json.dumps([system["name"] for system in selected]))
+SELECTOR
+)"
+if SYSTEM_ORDER_JSON="$(python3 -c "$SELECT_ORDER" "$SYSTEMS_JSON")"; then
+    :
+else
+    rc=$?
+    if [[ "$rc" == 2 ]]; then
+        log "System order selection cancelled. No dashboard or configuration files were changed."
+        exit 0
+    fi
+    die "Could not select the system order. No dashboard files were changed."
+fi
+
 # Keep a complete before-image of both files until generation and HA validation
 # succeed. Unique backup directories also prevent same-second backup collisions.
 BACKUP_DIR="$(mktemp -d "$CONFIG_DIR/.schneiderxw-overview-backup.XXXXXXXX")"
@@ -546,8 +636,9 @@ trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-log "Discovering ModBus503 systems and generating the dashboard."
-docker compose exec -T -e OVERWRITE="$OVERWRITE" homeassistant python - /config generate <<< "$GENERATOR"
+log "Generating the dashboard in the selected system order."
+docker compose exec -T -e OVERWRITE="$OVERWRITE" -e SYSTEM_ORDER_JSON="$SYSTEM_ORDER_JSON" \
+    homeassistant python - /config generate <<< "$GENERATOR"
 
 log "Validating Home Assistant configuration."
 if ! docker compose exec -T homeassistant python -m homeassistant --script check_config --config /config; then

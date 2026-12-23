@@ -217,7 +217,23 @@ Before generating anything, the installer checks both the dashboard file and the
 | Yes | No | Ask before replacing the existing file and creating the registration. |
 | No | Yes | Ask before regenerating the missing file and replacing the registration. |
 
-Only an explicit `y` or `yes` (case insensitive) authorizes overwrite. Enter, EOF or any other response cancels without modifying either file. On approval, the installer retains a uniquely named backup directory (`.schneiderxw-overview-backup.*` under the HA configuration directory) with original copies. A failed generation or Home Assistant configuration check restores the previous registration and dashboard, or removes the newly created dashboard when none existed. Other dashboard registrations and Home Assistant include tags are preserved. Lovelace and its dashboards must use inline YAML mappings rather than external includes; an unsupported structure stops the installer.
+Only an explicit `y` or `yes` (case insensitive) authorizes overwrite. Enter, EOF or any other response cancels without modifying either file.
+
+After any required overwrite approval, the installer lists the validated systems in alphabetical order, with their Gateway IP addresses and ModBus503 filenames. Enter the numbered sequence in the desired left-to-right order. For example:
+
+```text
+Detected systems (alphabetical default):
+  1. Home (192.0.2.1) - home.yaml
+  2. Shop (192.0.2.2) - shop.yaml
+  3. Trailer (192.0.2.3) - trailer.yaml
+
+Enter system numbers in desired left-to-right order: 3, 1, 2
+Selected dashboard order (left to right): Trailer -> Home -> Shop
+```
+
+Use commas or spaces between numbers; every system must appear exactly once. Enter alone (or EOF before an invalid selection) keeps the alphabetical default, and `q` cancels before any files or backups are written. Invalid selections are rejected and re-prompted; EOF after an invalid selection cancels. With only one system there is no order prompt. The selected order is recorded in the generated dashboard YAML. Rerun the installer and approve overwrite to choose a new order. If the system set changes after discovery, generation stops rather than applying the choices to different systems.
+
+After selection, the installer retains a uniquely named backup directory (`.schneiderxw-overview-backup.*` under the HA configuration directory) with original copies. A failed generation or Home Assistant configuration check restores the previous registration and dashboard, or removes the newly created dashboard when none existed. Other dashboard registrations and Home Assistant include tags are preserved. Lovelace and its dashboards must use inline YAML mappings rather than external includes; an unsupported structure stops the installer.
 
 The current Gateway slave 1 Grid Power (0x0052) and Discharge Power (0x004A) mappings are retained. The log lists the resolved entity IDs by system so they can be checked against the live entity registry. Ambiguous sensor definitions and cross-system entity collisions stop generation rather than silently choosing a different sensor. The existing nominal gauge scales (6,800 W per detected inverter and 6,000 W per detected controller) are display assumptions, not equipment ratings or protection settings.
 
