@@ -322,10 +322,12 @@ for path in files:
             "type": "custom:gauge-card-pro", "entity": entity_id(sensor),
             "titles": {"primary": {"value": title}}, "min": minimum, "max": maximum,
             "needle": True, "gradient": True,
+            # With a gradient, pos places the specified color exactly at
+            # the requested value rather than the midpoint of a from-segment.
             "segments": segments or [
-                {"from": 0, "color": "green"},
-                {"from": round(maximum * 0.60), "color": "yellow"},
-                {"from": round(maximum * 0.80), "color": "red"},
+                {"pos": 0, "color": "green"},
+                {"pos": maximum * 3 // 5, "color": "yellow"},
+                {"pos": maximum * 4 // 5, "color": "red"},
             ],
         }
         if inner:
@@ -335,8 +337,8 @@ for path in files:
     cards.append(gauge(
         "DC Voltage", selected["dc_voltage"], 58, minimum=45,
         segments=[
-            {"from": 0, "color": "red"}, {"from": 48, "color": "orange"},
-            {"from": 49, "color": "yellow"}, {"from": 53, "color": "green"},
+            {"pos": 0, "color": "red"}, {"pos": 48, "color": "orange"},
+            {"pos": 49, "color": "yellow"}, {"pos": 53, "color": "green"},
         ],
     ))
 
@@ -357,22 +359,30 @@ for path in files:
         if (as_number(sensor.get("address")) == 0x0040 and "device state" in name
                 or any(term in name for term in ("inverter", "master"))):
             inverter_slaves.add(slave)
-    power_max = max(len(inverter_slaves), 1) * 6800
+    # Count unique device slaves independently for each system. Keep the
+    # existing single-device fallback for aggregate-only Gateway definitions
+    # so a configured gauge never has an invalid 0..0 range.
+    inverter_count = len(inverter_slaves)
+    controller_count = len(controller_slaves)
+    power_max = max(inverter_count, 1) * 6800
+    charging_inverting_max = max(inverter_count, 1) * 3000
 
     cards.extend([
         gauge("Load Power", selected["load_power"], power_max, selected["load_frequency"]),
         gauge("Grid Power", selected["grid_power"], power_max, selected["grid_frequency"]),
         gauge("Generator Power", selected["generator_power"], power_max, selected["generator_frequency"]),
-        gauge("Charging Power", selected["charging_power"], power_max),
-        gauge("Discharge Power", selected["discharge_power"], power_max),
+        gauge("Charging Power", selected["charging_power"], charging_inverting_max),
+        # The existing Discharge Power gauge represents DC Inverting Power.
+        gauge("Discharge Power", selected["discharge_power"], charging_inverting_max),
     ])
     if pv is not None:
-        pv_max = max(len(controller_slaves), 1) * 6000
+        pv_max = max(controller_count, 1) * 6000
         cards.append(gauge("MPPT PV Power", pv, pv_max))
 
     systems.append({
         "name": system_name, "display": display, "ip": ips[0], "file": path.name,
         "resolved": resolved,
+        "inverter_count": inverter_count, "controller_count": controller_count,
         "card": {"type": "vertical-stack", "cards": cards},
     })
 
@@ -491,6 +501,12 @@ print(f"Registered dashboard: {DASHBOARD_KEY}")
 print(f"Systems discovered: {column_count} (in left-to-right dashboard order)")
 for system in systems:
     print(f"  - {system['display']}: {system['ip']} ({system['file']}); {len(system['card']['cards']) - 1} gauges")
+    print(f"      Detected devices: {system['inverter_count']} inverter(s), "
+          f"{system['controller_count']} charge controller(s)")
+    if system["inverter_count"] == 0:
+        print("      WARNING: No individual inverter definitions found; using one-inverter gauge scales.")
+    if system["controller_count"] == 0 and "mppt_pv_power" in system["resolved"]:
+        print("      WARNING: No individual charge-controller definitions found; using one-controller PV gauge scale.")
     for metric, entity in system["resolved"].items():
         print(f"      {metric}: {entity}")
     if "mppt_pv_power" not in system["resolved"]:

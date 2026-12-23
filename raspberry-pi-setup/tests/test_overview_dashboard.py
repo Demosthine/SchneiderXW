@@ -160,6 +160,67 @@ class OverviewTests(unittest.TestCase):
         self.assertIn("automation: !include automations.yaml", self.config_file.read_text())
         self.assertIn("# Unrelated integration below Lovelace", self.config_file.read_text())
 
+    def test_per_system_gauge_defaults(self):
+        # Unequal device counts prove that scales are not shared across systems.
+        self.write_system("home.yaml", fixture("Home", "192.0.2.1", controllers=2, inverters=3))
+        self.write_system("shop.yaml", fixture("Shop", "192.0.2.2", controllers=1, inverters=1))
+        dashboard = self.assert_success(self.generate())
+        for stack, name, inverter_count, controller_count in zip(
+            self.cards(dashboard), ("home", "shop"), (3, 1), (2, 1)
+        ):
+            with self.subTest(system=name):
+                gauges = stack["cards"][1:]
+                titles = [g["titles"]["primary"]["value"] for g in gauges]
+                self.assertEqual(titles, [
+                    "DC Voltage", "Load Power", "Grid Power", "Generator Power",
+                    "Charging Power", "Discharge Power", "MPPT PV Power",
+                ])
+                self.assertTrue(all(g["type"] == "custom:gauge-card-pro" for g in gauges))
+                battery = gauges[0]
+                self.assertEqual((battery["min"], battery["max"]), (45, 58))
+                self.assertEqual(battery["entity"], f"sensor.{name}_battery_voltage")
+                self.assertEqual(battery["segments"], [
+                    {"pos": 0, "color": "red"},
+                    {"pos": 48, "color": "orange"},
+                    {"pos": 49, "color": "yellow"},
+                    {"pos": 53, "color": "green"},
+                ])
+                self.assertNotIn("entity2", battery)
+                specs = (
+                    ("load_power", "load_frequency", inverter_count * 6800),
+                    ("grid_input_power", "grid_frequency", inverter_count * 6800),
+                    ("generator_power", "generator_frequency", inverter_count * 6800),
+                    ("charging_power", None, inverter_count * 3000),
+                    ("dc_inverting_power", None, inverter_count * 3000),
+                    ("mppt_pv_power", None, controller_count * 6000),
+                )
+                for gauge, (entity, frequency, max_value) in zip(gauges[1:], specs):
+                    self.assertEqual(gauge["entity"], f"sensor.{name}_{entity}")
+                    self.assertEqual((gauge["min"], gauge["max"]), (0, max_value))
+                    self.assertEqual(gauge["segments"], [
+                        {"pos": 0, "color": "green"},
+                        {"pos": max_value * 3 // 5, "color": "yellow"},
+                        {"pos": max_value * 4 // 5, "color": "red"},
+                    ])
+                    if frequency:
+                        self.assertEqual(gauge["entity2"], f"sensor.{name}_{frequency}")
+                    else:
+                        self.assertNotIn("entity2", gauge)
+                self.assertTrue(all(g["needle"] and g["gradient"] for g in gauges))
+
+    def test_aggregate_only_device_count_fallback_is_logged(self):
+        self.write_system("home.yaml", fixture("Home", "192.0.2.1", controllers=0, inverters=0))
+        result = self.generate()
+        dashboard = self.assert_success(result)
+        gauges = {g["titles"]["primary"]["value"]: g
+                  for g in self.cards(dashboard)[0]["cards"][1:]}
+        self.assertEqual(gauges["Load Power"]["max"], 6800)
+        self.assertEqual(gauges["MPPT PV Power"]["max"], 6000)
+        self.assertEqual(gauges["Charging Power"]["max"], 3000)
+        self.assertEqual(gauges["Discharge Power"]["max"], 3000)
+        self.assertIn("using one-inverter gauge scales", result.stdout)
+        self.assertIn("using one-controller PV gauge scale", result.stdout)
+
     def test_native_grid_one_column_per_system(self):
         for count in range(1, 5):
             with self.subTest(systems=count):
@@ -246,7 +307,10 @@ class OverviewTests(unittest.TestCase):
         next(s for s in sensors if "DC Inverting Power" in s["name"])["name"] = "Home Battery Discharge Power"
         self.write_system("home.yaml", hubs)
         dashboard = self.assert_success(self.generate())
-        self.assertEqual(self.cards(dashboard)[0]["cards"][5]["entity"], "sensor.home_charging_power")
+        by_title = {card["titles"]["primary"]["value"]: card
+                    for card in self.cards(dashboard)[0]["cards"][1:]}
+        self.assertEqual(by_title["Charging Power"]["entity"], "sensor.home_charging_power")
+        self.assertEqual(by_title["Discharge Power"]["entity"], "sensor.home_battery_discharge_power")
 
     def test_duplicate_sensor_register_fails_before_writing(self):
         hubs = fixture("Home", "192.0.2.1")
