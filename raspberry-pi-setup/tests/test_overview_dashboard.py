@@ -131,8 +131,15 @@ class OverviewTests(unittest.TestCase):
         self.write_system("z-shop.yaml", fixture("Shop", "192.0.2.2", pv=False))
         self.write_system("a-home.yml", fixture("Home", "192.0.2.1", controllers=2, inverters=2))
         dashboard = self.assert_success(self.generate())
-        layout = dashboard["views"][0]["cards"][0]
-        self.assertIn("auto-fit", layout["layout"]["grid-template-columns"])
+        view = dashboard["views"][0]
+        self.assertEqual(view["type"], "panel")
+        self.assertEqual(len(view["cards"]), 1)
+        layout = view["cards"][0]
+        self.assertEqual(layout["type"], "grid")
+        self.assertEqual(layout["columns"], 2)
+        self.assertIs(layout["square"], False)
+        self.assertNotIn("layout_type", layout)
+        self.assertNotIn("layout", layout)
         home, shop = self.cards(dashboard)
         home = home["cards"]
         shop = shop["cards"]
@@ -149,6 +156,29 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(len(shop), 7)
         self.assertIn("automation: !include automations.yaml", self.config_file.read_text())
         self.assertIn("# Unrelated integration below Lovelace", self.config_file.read_text())
+
+    def test_native_grid_one_column_per_system(self):
+        for count in range(1, 5):
+            with self.subTest(systems=count):
+                name = f"System {chr(64 + count)}"
+                self.write_system(f"{count}.yaml", fixture(name, f"192.0.2.{count}"))
+                dashboard = self.assert_success(self.generate(overwrite=count > 1))
+                view = dashboard["views"][0]
+                self.assertEqual(view["type"], "panel")
+                self.assertEqual(len(view["cards"]), 1)
+                grid = view["cards"][0]
+                self.assertEqual(set(grid), {"type", "columns", "square", "cards"})
+                self.assertEqual(grid["type"], "grid")
+                self.assertEqual(grid["columns"], count)
+                self.assertIs(grid["square"], False)
+                self.assertEqual(len(grid["cards"]), count)
+                for index, stack in enumerate(grid["cards"], start=1):
+                    self.assertEqual(stack["type"], "vertical-stack")
+                    heading = stack["cards"][0]
+                    self.assertEqual(heading["type"], "heading")
+                    self.assertEqual(heading["heading_style"], "title")
+                    self.assertEqual(heading["heading"], f"System {chr(64 + index)}")
+                    self.assertGreater(len(stack["cards"]), 1)
 
     def test_registry_unique_id_resolves_renamed_entity(self):
         hubs = fixture("Home", "192.0.2.1")

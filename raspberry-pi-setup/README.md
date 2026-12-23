@@ -206,7 +206,7 @@ bash -n Install-SchneiderXWOverviewDashboard.sh
 sudo bash ./Install-SchneiderXWOverviewDashboard.sh
 ```
 
-The installer reads one named system per `ModBus503/*.yaml` or `*.yml` file in the Home Assistant configuration directory and generates `Dashboards/SchneiderXW-MultiSystem-Overview.yaml`. Its sidebar registration is `lovelace.dashboards.schneiderxw-multisystem-overview`. The dashboard displays system-specific voltage, load, grid, generator, charging and discharging gauges, plus MPPT PV power when that sensor is configured. Columns wrap to fit available screen width. The system heading links to the configured Gateway IPv4 address.
+The installer reads one named system per `ModBus503/*.yaml` or `*.yml` file in the Home Assistant configuration directory and generates `Dashboards/SchneiderXW-MultiSystem-Overview.yaml`. Its sidebar registration is `lovelace.dashboards.schneiderxw-multisystem-overview`. The dashboard displays system-specific voltage, load, grid, generator, charging and discharging gauges, plus MPPT PV power when that sensor is configured. The Overview view uses a full-width Home Assistant panel containing a native grid card with one column per discovered system, each holding a vertical stack of gauges. Render as square is disabled (`square: false`), and the grid does not require the custom layout-card resource. Columns are fixed to the system count and may be narrow on small screens. The system heading links to the configured Gateway IPv4 address.
 
 Before generating anything, the installer checks both the dashboard file and the scoped Lovelace registration:
 

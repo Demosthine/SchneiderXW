@@ -399,12 +399,12 @@ dashboard = {
     "title": "Multi-System Overview",
     "views": [{
         "title": "Overview", "path": "overview", "icon": "mdi:view-dashboard",
+        # A panel view gives its one grid card the full dashboard width.
+        "type": "panel",
         "cards": [{
-            "type": "custom:layout-card", "layout_type": "custom:grid-layout",
-            "layout": {
-                "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
-                "grid-auto-flow": "row", "grid-gap": "12px", "align-items": "start",
-            },
+            "type": "grid",
+            "columns": column_count,
+            "square": False,
             "cards": [s["card"] for s in systems],
         }],
     }],
