@@ -144,14 +144,14 @@ def entity_id(definition):
 
 REGISTER = {
     "dc_voltage": 0x009C, "load_power": 0x005E, "load_frequency": 0x006A,
-    "grid_power": 0x0054, "grid_frequency": 0x004E, "discharge_power": 0x004A,
+    "grid_power": 0x0052, "grid_frequency": 0x004E, "discharge_power": 0x004A,
     "generator_power": 0x005C, "generator_frequency": 0x015E,
     "mppt_pv_power": 0x0090,
 }
 ALIASES = {
     "dc_voltage": ("battery voltage", "dc voltage"),
     "load_power": ("load power",), "load_frequency": ("load frequency",),
-    "grid_power": ("grid power",), "grid_frequency": ("grid frequency",),
+    "grid_power": ("grid power", "grid input power"), "grid_frequency": ("grid frequency",),
     "generator_power": ("generator power", "gen power"),
     "generator_frequency": ("generator frequency", "gen frequency"),
     "charging_power": ("charging power", "charge power", "battery charge power"),
@@ -237,7 +237,7 @@ for path in files:
                 "grid_frequency", "generator_power", "generator_frequency",
                 "charging_power", "discharge_power"):
         selected[key] = select_sensor(
-            sensors, key, slave=(10 if key == "grid_power" else (None if key == "charging_power" else 1))
+            sensors, key, slave=(None if key == "charging_power" else 1)
         )
         if selected[key] is None:
             errors.append(f"{path.name} ({system_name}): required sensor '{key}' was not found.")
